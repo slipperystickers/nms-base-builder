@@ -7,14 +7,14 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, St
 from bpy_extras.view3d_utils import location_3d_to_region_2d
 from mathutils import Matrix, Vector
 
-from . import shape_faces
+from . import shape_faces, shape_sculpt, shape_surface
 from . import i18n, curve_tools, curve_widgets as widgets, shape_deform, shape_layout, shapes
 
 _anchors={}
 FACE_ROW_HEIGHT=44
 LABELS={'width':'Width','depth':'Depth','height':'Height','twist':'Twist','bend':'Bend',
         'pinch':'Pinch','size':'Piece scale','parent_size':'Overall scale',
-        'edge_quality':'Edge detail','part_limit':'Part limit'}
+        'sculpt_radius':'Brush radius','sculpt_strength':'Strength','sculpt_count':'Target pieces','edge_quality':'Edge detail','part_limit':'Part limit'}
 for axis in 'xyz':
     LABELS['offset_'+axis]='Move '+axis.upper()
     LABELS['turn_'+axis]='Rotate '+axis.upper()
@@ -34,7 +34,7 @@ def get(s,key):
 def set_value(s,key,value):
     if key.startswith('turn_') or key in {'twist','bend'}:value=math.radians(value)
     if key=='pinch':value/=100
-    if key=='part_limit':value=round(value)
+    if key in {'part_limit','sculpt_count'}:value=round(value)
     if key.startswith(('turn_','offset_')):
         field,axis=key.split('_')
         getattr(s,field)['xyz'.index(axis)]=value
@@ -43,6 +43,9 @@ def set_value(s,key,value):
 
 
 def limits(s,key):
+    if key=='sculpt_count':return 32,4096
+    if key=='sculpt_strength':return .01,1
+    if key=='sculpt_radius':return .05,max(s.width,s.height,s.depth,s.sculpt_radius*1.25)
     if key=='edge_quality':return 0,100
     if key=='part_limit':return 1,shape_layout.MAX_PARTS
     if key=='bend':return -170,170
@@ -62,6 +65,7 @@ class Gesture:
         self.key=key
         self.start=get(root.bbe_shape,key)
         self.final_frames=None
+        if key.startswith('sculpt_'):return
         if key in {'parent_size','edge_quality','part_limit'}:return
         import numpy as np
         self.pieces=shapes.shape_parts(root)
@@ -75,7 +79,7 @@ class Gesture:
         else:footprint,correction=shapes.part_face(self.pieces[0],s.face,with_depth=True)
         self.surface=shape_deform.surface(root,s,footprint,correction,planar=planar)
         self.before=[p.matrix_basis.copy() for p in self.pieces]
-        if len(self.surface.points)!=len(self.pieces) or any(shapes.FRAME not in p for p in self.pieces):
+        if len(self.surface.slots)!=len(self.pieces) or any(shapes.FRAME not in p for p in self.pieces):
             raise ValueError('Pieces or layout changed. Use Layout to refit this shape first.')
         self.deltas=np.array([np.asarray(shapes.decode(p[shapes.FRAME]).inverted_safe() @ old)
                               for p,old in zip(self.pieces,self.before)])
@@ -83,6 +87,7 @@ class Gesture:
 
     def preview(self,value):
         set_value(self.root.bbe_shape,self.key,value)
+        if self.key.startswith('sculpt_'):return
         if self.key in {'parent_size','edge_quality','part_limit'} or not self.pieces:return
         frames=self.surface.matrices(self.root.bbe_shape)
         display=frames if self.deltas is None else frames @ self.deltas
@@ -92,6 +97,7 @@ class Gesture:
 
     def commit(self):
         s=self.root.bbe_shape
+        if self.key.startswith('sculpt_'):return
         if self.key in {'edge_quality','part_limit'}:
             if get(s,self.key)!=self.start:
                 try:shapes.build(bpy.context,owner=self.root,reflow=True)
@@ -130,6 +136,7 @@ def valid_root(context):
 
 
 def fields(s):
+    if s.studio_tab=="SCULPT":return () if s.id_data.get('bbe_sculpt_pending') or not s.id_data.get(shape_surface.DRAFT) else ("sculpt_radius","sculpt_strength","sculpt_count")
     if s.studio_tab=='HOME':
         return ('size','edge_quality') if s.dimension=='D2' and s.filled_2d and s.fit else ('size',)
     if s.studio_tab=='DEFORM':return ('twist','bend','pinch')
@@ -146,7 +153,7 @@ def rect(context,root):
     # Keep the complete editor in smaller viewports by scaling its contents together.
     settings=root.bbe_shape
     tab='SHAPE' if settings.studio_tab=='LAYOUT' else settings.studio_tab
-    rows={'HOME':5,'SHAPE':2,'DEFORM':1,'PARTS':3 if shapes.native_pieces(context,root) else 4}[tab]
+    rows={'HOME':6,'SCULPT':3,'SHAPE':2,'DEFORM':1,'PARTS':3 if shapes.native_pieces(context,root) else 4}[tab]
     if tab=='SHAPE':rows+=len(dimension_options(settings))
     if tab=='HOME' and (settings.dimension=='D2' or settings.shell in shape_layout.FACETED):rows+=1
     height=76+29*rows+43*n+((55-25)+(FACE_ROW_HEIGHT-25) if tab=='HOME' else 0)
@@ -324,7 +331,18 @@ class BBE_OT_shape_action(bpy.types.Operator):
         s=root.bbe_shape
         if self.action=='PRESETS':
             bpy.ops.bbe.open_menu('INVOKE_DEFAULT',menu='NEW_SHAPE')
-        elif self.action in {'HOME','SHAPE','DEFORM','PARTS','LAYOUT'}:
+        elif self.action.startswith('BRUSH_'):
+            s.sculpt_brush=self.action[6:]
+        elif self.action in {'MORE','FEWER'}:
+            s.sculpt_detail=self.action
+        elif self.action in {'SCULPT','HOME','SHAPE','DEFORM','PARTS','LAYOUT'}:
+            if self.action=='SCULPT':
+                try:shape_surface.begin(context,root)
+                except (ValueError,RuntimeError) as error:
+                    self.report({'WARNING'},str(error));return {'CANCELLED'}
+            elif root.get(shape_surface.DRAFT):
+                self.report({'INFO'},'Apply the tile preview or cancel sculpting before leaving this surface.')
+                return {'CANCELLED'}
             was_native=shapes.native_pieces(context,root)
             s.studio_tab='SHAPE' if self.action=='LAYOUT' else self.action
             if was_native or shapes.native_pieces(context,root):shapes.choose(context,[root])
@@ -339,6 +357,17 @@ class BBE_OT_shape_action(bpy.types.Operator):
             if 'FINISHED' not in saved:
                 self.report({'WARNING'},'Tool choice applied for this session. Blender could not save preferences.')
         elif self.action=='ALL_PARTS':shapes.choose(context,[root])
+        elif self.action=='WHOLE':shapes.choose(context,[root,*shapes.shape_parts(root)])
+        elif self.action=='RESTORE_PIECES':
+            from . import shape_pieces
+            previous=root.get(shape_pieces.KEY)
+            if previous is not None:
+                del root[shape_pieces.KEY]
+                try:shapes.build(context,owner=root)
+                except (ValueError,RuntimeError) as error:
+                    root[shape_pieces.KEY]=previous
+                    self.report({'WARNING'},str(error))
+                    return {'CANCELLED'}
         elif self.action in {'offset','turn'}:s.piece_axes=self.action
         elif self.action=='DONE':shapes.choose(context,[])
         elif self.action in {'MOVE','ROTATE','SCALE'}:
@@ -566,6 +595,8 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
     def poll(cls,context):
         return valid_root(context) is not None
     def setup(self,context):
+        self.brush=self.gizmos.new('BBE_GT_shape_brush')
+        self.brush.target_set_operator('bbe.shape_stroke')
         self.card=self.gizmos.new('BBE_GT_curve_widget')
         self.card.style='STUDIO_CARD';self.card.hide_select=True
         self.buttons=[];self.button_ops={};self.grips=[]
@@ -600,8 +631,13 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
         native=shapes.native_pieces(context,root)
         header=row([('SHAPE STUDIO','bbe.shape_card_move',{},'SHAPE_HEADER')],39)[0]
         title=shape_layout.LABELS.get(root.get('bbe_shape_kind'),root.name)
-        page={'HOME':'','SHAPE':'Dimensions','DEFORM':'Deform','PARTS':'Pieces','LAYOUT':'Dimensions'}[tab]
+        pending=root.get('bbe_sculpt_pending')
+        self.brush.hide=tab!='SCULPT' or bool(pending) or not root.get(shape_surface.DRAFT)
+        page={'SCULPT':'Sculpt','HOME':'','SHAPE':'Dimensions','DEFORM':'Deform','PARTS':'Pieces','LAYOUT':'Dimensions'}[tab]
         header.subtitle=' · '.join(filter(None,(i18n.interface(page), i18n.interface(title), i18n.interface("{count} parts").format(count=root.get("bbe_shape_count", 0)))))
+        if tab=='SCULPT':
+            import json
+            header.subtitle=(f'Tile preview · {json.loads(pending)["count"]} pieces' if pending else 'Sculpt surface · tiles generated on preview')
         if tab=='HOME':
             part=(s.part_id,'bbe.shape_part_id',{},'STUDIO_PART')
             thumb=(s.part_id,'bbe.shape_part_id',{},'ASSET_PREVIEW')
@@ -626,6 +662,14 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
                 switch=row([('Preserve edges','bbe.shape_option',{'field':'preserve_edges','step':1},'SWITCH')])[0]
                 switch.enabled=s.preserve_edges and s.fit
                 switch.value='On' if switch.enabled else 'Off'
+        if tab=='SCULPT':
+            if not root.get(shape_surface.DRAFT):
+                row([('Start surface sculpt','bbe.sculpt_surface',{'action':'BEGIN'},'PRIMARY')])
+            elif not pending:
+                for keys in (('GRAB','PINCH','SMOOTH'),('EXPAND','SHRINK')):
+                    row([action(k.title(),'BRUSH_'+k,s.sculpt_brush==k) for k in keys])
+            else:
+                row([('Keep sculpting','bbe.sculpt_surface',{'action':'RESUME'},'STUDIO_LINK')])
         if tab=='PARTS':
             switch=row([('Use Blender Tools','bbe.shape_action',{'action':'NATIVE'},'SWITCH')])[0]
             switch.enabled=native;switch.value='On' if native else 'Off'
@@ -639,7 +683,7 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
                 style='SLIDER',height=40)
             # Gizmos otherwise inherit the last invocation's unset default after a grip drag.
             self.button_ops[idx][1].grip=False
-            g.value=(f'{value:.1f}°' if field in {'twist','bend'} or field.startswith('turn_')
+            g.value=(f'{value:.0f}' if field=='sculpt_count' else f'{value:.1f}°' if field in {'twist','bend'} or field.startswith('turn_')
                      else f'{value:.0f}%' if field=='pinch' else f'{value:.1f}%' if field=='edge_quality' else f'{value:.2f}')
             g.fraction=max(0,min(1,(value-lo)/(hi-lo)))
             idx+=1;top-=3*scale
@@ -661,11 +705,21 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
             switch.enabled=filled and not pending
             switch.value='Apply' if pending else 'On' if filled else 'Off'
         if tab=='HOME':
+            selection=[action('Select whole shape','WHOLE')]
+            if root.get('bbe_shape_removed_pieces'):selection.append(action('Restore pieces','RESTORE_PIECES'))
+            row(selection)
             row([action('Dimensions','SHAPE'),action('Deform','DEFORM'),action('Pieces','PARTS')])
-            row([action('New shape…','PRESETS'),action('Done','DONE')])
+            bottom=[action('New shape…','PRESETS')]
+            if s.dimension=='D3':bottom.append(action('Sculpt','SCULPT'))
+            row([*bottom,action('Done','DONE')])
         else:
             if tab=='SHAPE':row([action('Move shape','MOVE'),action('Rotate','ROTATE'),action('Scale','SCALE')])
             back=[action('‹  Home','HOME')]
+            if tab=='SCULPT' and root.get(shape_surface.DRAFT):
+                back=[('Cancel','bbe.sculpt_surface',{'action':'CANCEL'},'STUDIO_LINK'),
+                      ('Apply tiles' if pending else 'Preview tiles','bbe.sculpt_surface',{'action':'APPLY' if pending else 'PREVIEW'},'PRIMARY')]
+            elif tab=='SHAPE' and (root.get(shape_sculpt.KEY) or root.get(shape_surface.KEY)):
+                back.insert(0,('Reset sculpt…','bbe.shape_sculpt_reset',{},'STUDIO_LINK'))
             row(back)
         for i,g in enumerate(self.buttons):
             hidden=i not in self.used_buttons
@@ -673,11 +727,14 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
         self.card.children=tuple(self.buttons)
         hint=('Select pieces and use your Blender transform tool' if native else 'Release to refill · Click a value to type' if tab in {'HOME','PARTS'} and s.fill_gaps and s.fit
               else 'Click a value to type' if tab!='LAYOUT' else 'Settings for this shape')
+        if tab=='SCULPT':
+            hint='Review tiles · Apply or keep sculpting' if pending else 'Drag surface · Esc cancels stroke'
+        if tab=='SCULPT' and not pending and s.sculpt_brush=='GRAB':hint='Drag to grab · Ctrl-drag for depth'
         self.card.lines=((12*scale,10*scale,hint,widgets.MUTED),)
         self.draw_grips(context,root,x,y,w,h,scale)
     def draw_grips(self,context,root,x,y,w,h,scale):
         s=root.bbe_shape
-        if s.studio_tab in {'HOME','PARTS'}:
+        if s.studio_tab in {'HOME','PARTS','SCULPT'}:
             handles=[]
         elif s.studio_tab in {'SHAPE','LAYOUT'}:
             handles=[('width',(s.width/2,0,0)),('depth',(0,s.depth/2,0))]
@@ -703,7 +760,7 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
                 g.matrix_basis=Matrix.Translation((pos.x,pos.y,0))
 
 
-CLASSES=(VIEW3D_PT_bbe_shape_part_picker,shape_faces.BBE_OT_shape_faces,BBE_OT_shape_card_move,BBE_OT_shape_exact,BBE_OT_shape_drag,BBE_OT_shape_action,
+CLASSES=(*shape_sculpt.CLASSES,VIEW3D_PT_bbe_shape_part_picker,shape_faces.BBE_OT_shape_faces,BBE_OT_shape_card_move,BBE_OT_shape_exact,BBE_OT_shape_drag,BBE_OT_shape_action,
          BBE_OT_shape_part_id,BBE_OT_shape_layout,BBE_OT_shape_option,BBE_GT_shape_grip,BBE_GGT_shape_studio)
 
 def apply_typed_part(wm,context):

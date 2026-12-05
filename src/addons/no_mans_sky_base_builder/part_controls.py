@@ -5,7 +5,7 @@ import gpu
 from bpy.app.handlers import persistent
 from bpy_extras.view3d_utils import location_3d_to_region_2d
 from mathutils import Matrix, Vector
-from . import cable_connections, door_circuit, repeat_along, snap_markers, hab_stairs
+from . import circuit_test, cable_connections, door_circuit, repeat_along, snap_markers, hab_stairs
 
 ROOF='BBE Interior Cutaway'
 BEAM='BBE Magnetic Beam'
@@ -401,12 +401,14 @@ class BBE_GGT_part_controls(bpy.types.GizmoGroup):
         return obj is not None and obj.select_get() and (repeat_along.eligible(obj) or message_module(obj) or enclosed(obj) or obj.get('ObjectID') in BEAM_IDS or snap_markers.selected_pair(context) is not None
             or bool(cable_connections.local_sockets(obj, cable_connections.SUPPLY))
             or bool(cable_connections.local_sockets(obj, cable_connections.BYTEBEAT))
-            or bool(cable_connections.local_sockets(obj, cable_connections.POWER)))
+            or circuit_test.eligible(obj))
     def setup(self,context):
         self.snap=self.gizmos.new('BBE_GT_part_button');self.snap.use_tooltip=True
         self.display=self.gizmos.new('BBE_GT_part_button');self.display.use_tooltip=True
         self.wiring=self.gizmos.new('BBE_GT_part_button');self.wiring.use_tooltip=True
         self.prox=self.gizmos.new('BBE_GT_part_button');self.prox.use_tooltip=True
+        self.power_source = self.gizmos.new('BBE_GT_part_button')
+        self.power_source.use_tooltip = True
         self.beat=self.gizmos.new('BBE_GT_part_button');self.beat.use_tooltip=True
         self.supply=self.gizmos.new('BBE_GT_part_button');self.supply.use_tooltip=True
         self.repeat=self.gizmos.new('BBE_GT_part_button');self.repeat.use_tooltip=True
@@ -414,20 +416,42 @@ class BBE_GGT_part_controls(bpy.types.GizmoGroup):
         self.stairs = self.gizmos.new('BBE_GT_part_button')
         self.stairs.use_tooltip = True
         self.stairs.target_set_operator('bbe.add_hab_stairs')
+        self.test = self.gizmos.new('BBE_GT_part_button')
+        self.test.use_tooltip = True
+        self.input = self.gizmos.new('BBE_GT_part_button')
+        self.input.use_tooltip = True
         self.landings = []
     def draw_prepare(self,context):
         obj=context.active_object;scale=context.preferences.system.ui_scale
         point=location_3d_to_region_2d(context.region,context.region_data,obj.matrix_world.translation)
         self.repeat.hide=self.snap.hide=self.display.hide=self.wiring.hide=self.beat.hide=self.prox.hide=self.supply.hide=True
-        self.stairs.hide = True
+        self.stairs.hide = self.test.hide = self.input.hide = self.power_source.hide = True
         for target in self.landings:
             target.hide = True
         if point is None:return
         self.configure(context,obj,scale)
-        buttons=[b for b in (self.repeat,self.stairs,self.snap,self.display,self.supply,self.wiring,self.prox,self.beat) if not b.hide]
+        buttons=[b for b in (self.repeat,self.stairs,self.snap,self.display,self.supply,self.wiring,self.power_source,self.prox,self.beat,self.input,self.test) if not b.hide]
         if buttons:position_part_buttons(context,point,buttons)
 
     def configure(self,context,obj,scale):
+        study = circuit_test.current(context)
+        if circuit_test.eligible(obj):
+            testing = study and (obj in study.ids or obj in study.wires)
+            self.test.hide = False
+            self.test.label = 'Stop Circuit Test' if testing else 'Test Circuit'
+            self.test.width, self.test.height = 124*scale, 25*scale
+            op = self.test.target_set_operator('bbe.test_circuit')
+            op.action, op.owner = ('STOP' if testing else 'START'), obj.name
+            if testing and obj in study.switches:
+                label = circuit_test.control_label(study, obj)
+                if label:
+                    self.input.hide = False
+                    self.input.label = label
+                    self.input.width, self.input.height = 124*scale, 25*scale
+                    op = self.input.target_set_operator('bbe.test_circuit')
+                    op.action, op.owner = 'INPUT', obj.name
+            if testing:
+                return
         if repeat_along.eligible(obj) and all(repeat_along.eligible(o) for o in context.selected_objects):
             self.repeat.hide=False;self.repeat.label='Repeat Along';self.repeat.width=104*scale;self.repeat.height=25*scale
         stairs = hab_stairs.shared_landings(context)
@@ -475,6 +499,14 @@ class BBE_GGT_part_controls(bpy.types.GizmoGroup):
             op = self.wiring.target_set_operator('bbe.start_cable_connection')
             op.kind = cable_connections.POWER
             op.source_name = obj.name
+        if obj.get('rig_item') and cable_connections.placement_kind(obj) == cable_connections.POWER:
+            from . import wire_selection
+            if (len(context.selected_objects) == 1 and wire_selection.single_span_endpoint(obj)
+                    and cable_connections.free_control(obj)):
+                self.power_source.hide = False
+                self.power_source.label = 'Add power source'
+                self.power_source.width, self.power_source.height = 135 * scale, 25 * scale
+                self.power_source.target_set_operator('bbe.add_power_source').owner = obj.name
         if obj.get('ObjectID') in door_circuit.DOORS:
             self.prox.hide = False
             self.prox.label = '+Prox Control'
@@ -521,6 +553,7 @@ def register():
     for cls in CLASSES:bpy.utils.register_class(cls)
     from . import cable_edit
     cable_edit.register()
+    circuit_test.register()
     for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre, bpy.app.handlers.load_pre):
         handlers.append(hab_stairs.clear)
     bpy.app.handlers.load_pre.append(repeat_along.stop)
@@ -529,6 +562,7 @@ def register():
 
 def unregister():
     from . import cable_edit
+    circuit_test.unregister()
     cable_edit.unregister()
     hab_stairs.clear()
     for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre, bpy.app.handlers.load_pre):

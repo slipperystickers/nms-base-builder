@@ -9,8 +9,81 @@ _transform_ops = {'TRANSFORM_OT_rotate', 'TRANSFORM_OT_translate', 'TRANSFORM_OT
                   'TRANSFORM_OT_transform', 'TRANSFORM_OT_trackball'}
 
 
+# Only the native overlay pass can suppress Blender's per-object constraint
+# lines. Scope its lifetime to an interactive transform in the originating view.
+_pending_views = {}
+_hidden_views = {}
+
+
+def transform_running(window):
+    return any(op and op.bl_idname in _transform_ops for op in window.modal_operators)
+
+
+@persistent
+def transform_update(scene, _depsgraph):
+    ctx = bpy.context
+    if (ctx.window and ctx.area and ctx.area.type == 'VIEW_3D'
+            and ctx.scene == scene and transform_running(ctx.window)):
+        _pending_views[ctx.window.as_pointer()] = ctx.space_data.as_pointer()
+
+
+def update_overlays():
+    # Store only identities across UI ticks. RNA objects can be replaced by undo.
+    windows = bpy.context.window_manager.windows
+    closed = set(_hidden_views.values()) - {win.as_pointer() for win in windows}
+    for key in closed:
+        restore_overlays(key)
+        _pending_views.pop(key, None)
+    for win in windows:
+        key = win.as_pointer()
+        spaces = [area.spaces.active for area in win.screen.areas if area.type == 'VIEW_3D']
+        active = win.view_layer.objects.active
+        if (active and active.mode == 'OBJECT' and
+                any(tag in active for tag in ('ObjectID', 'GroupID', 'curve_parent', 'bbe_curve_parent',
+                                              'CurveID', 'bbe_curve_id')) and transform_running(win)):
+            # A gizmo can start its transform before the first depsgraph update.
+            studio = win.scene.get('bbe_curve_transform_session')
+            if len(spaces) > 1 and key not in _pending_views and studio:
+                area = next((a for a in win.screen.areas if str(a.as_pointer()) == studio['area']), None)
+                if area and area.type == 'VIEW_3D':
+                    _pending_views[key] = area.spaces.active.as_pointer()
+            target = spaces[0] if len(spaces) == 1 else next(
+                (space for space in spaces if space.as_pointer() == _pending_views.get(key)), None)
+            if target and target.overlay.show_overlays:
+                target.overlay.show_overlays = False
+                _hidden_views[target.as_pointer()] = key
+        else:
+            restore_overlays(key)
+            _pending_views.pop(key, None)
+    if _hidden_views:
+        return .025
+    return None
+
+
+def restore_overlays(window_key=None):
+    pending = {ptr for ptr, key in _hidden_views.items() if window_key is None or key == window_key}
+    if not pending:
+        return
+    for screen in bpy.data.screens:
+        for area in screen.areas:
+            for space in area.spaces:
+                if space.type == 'VIEW_3D' and space.as_pointer() in pending:
+                    space.overlay.show_overlays = True
+    for ptr in pending:
+        del _hidden_views[ptr]
+
+
+@persistent
+def restore_before_save(*_):
+    restore_overlays()
+
+
 @persistent
 def clear(*_):
+    if bpy.app.timers.is_registered(update_overlays):
+        bpy.app.timers.unregister(update_overlays)
+    restore_overlays()
+    _pending_views.clear()
     _readouts.clear()
 
 
@@ -25,7 +98,7 @@ def header(context, key, relocate):
     area_key = key[:2]
     cached = _readouts.get(area_key)
     moved = False
-    if not relocate or not any(op and op.bl_idname in _transform_ops for op in context.window.modal_operators):
+    if not relocate or not transform_running(context.window):
         if _readouts.pop(area_key, None) is None:
             return False
     else:
@@ -93,6 +166,8 @@ def position(context, texture):
 
 def draw():
     context = bpy.context
+    if not bpy.app.timers.is_registered(update_overlays) and transform_running(context.window):
+        bpy.app.timers.register(update_overlays, first_interval=0)
     cached = _readouts.get((context.window.as_pointer(), context.area.as_pointer()))
     if cached and context.space_data.show_region_tool_header and context.space_data.show_region_header:
         texture = cached[2]

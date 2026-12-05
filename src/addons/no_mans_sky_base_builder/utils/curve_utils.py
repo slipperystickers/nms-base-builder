@@ -2,7 +2,7 @@ import bpy
 import time
 import math
 
-from mathutils import Vector, Quaternion
+from mathutils import Vector, Quaternion, Matrix
 from .. import curve_distribution as distribution
 from mathutils.geometry import interpolate_bezier
 from . import mirror_utils
@@ -340,8 +340,19 @@ def mirror_curve(curve_obj, axis='X', center = Vector((0,0,0))):
         raise ValueError("Axis parameter must be 'X', 'Y', or 'Z'.")
     
     axis_idx = {'X': 0, 'Y': 1, 'Z': 2}[axis]
+    if center is not None:
+        # Factor the world reflection into a right-handed object transform and
+        # a local Z reflection. Planar presets keep their local drawing plane.
+        from ..curve_tools import own_data
+        own_data(curve_obj)
+        world = Matrix.Identity(4)
+        world[axis_idx][axis_idx] = -1.0
+        world[axis_idx][3] = 2.0 * center[axis_idx]
+        local = Matrix.Diagonal((1, 1, -1, 1))
+        mirrored_world = world @ curve_obj.matrix_world @ local
+        axis_idx = 2
     curve_data = curve_obj.data
-    
+
     for spline in curve_data.splines:
         if spline.type == 'BEZIER':
             # Store and change handle types in single pass
@@ -373,6 +384,20 @@ def mirror_curve(curve_obj, axis='X', center = Vector((0,0,0))):
                 pt.co[axis_idx] *= -1.0
                 pt.tilt *= -1.0
     
+    if center is not None:
+        curve_obj.matrix_world = mirrored_world
+        if curve_obj.get('bbe_easy_curve') and curve_obj.bbe_curve.kind != 'FREE':
+            import json
+            curve_obj['bbe_curve_reflected_z'] = not curve_obj.get('bbe_curve_reflected_z', False)
+            for key in ('bbe_curve_baseline', 'bbe_curve_handle_baseline'):
+                if key in curve_obj:
+                    baseline = json.loads(curve_obj[key])
+                    for record in baseline:
+                        for point in (record if key.endswith('handle_baseline') else [record]):
+                            point[2] *= -1
+                    curve_obj[key] = json.dumps(baseline)
+        return
+
     # Mirror positin of curve according to center of reflection
     curve_obj.location = mirror_utils.reflect_point(curve_obj.location, center, axis)
     if axis == "X":

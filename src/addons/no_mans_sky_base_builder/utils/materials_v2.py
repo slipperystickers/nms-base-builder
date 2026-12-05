@@ -895,6 +895,7 @@ def _splice_finish_tint(node_tree, socket):
 _defer_depth = 0
 _defer_pending = False
 _relink_pending = False
+_pending_mesh_uid = None
 
 
 @contextlib.contextmanager
@@ -932,7 +933,7 @@ def _defer():
     return True
 
 
-def note_appended_data():
+def note_appended_data(mesh=None):
     """Record that an asset was appended, for whatever tidy up comes next.
 
     Appending brings its own copies of the asset's textures and of the
@@ -945,7 +946,11 @@ def note_appended_data():
     run the passes themselves, and running them here as well would put the per
     asset cost back that deferring exists to remove.
     """
-    global _relink_pending
+    global _relink_pending, _pending_mesh_uid
+    uid = mesh.session_uid if mesh is not None else None
+    if _relink_pending and uid != _pending_mesh_uid:
+        uid = None  # Multiple sources need the bulk cleanup.
+    _pending_mesh_uid = uid
     _relink_pending = True
     _defer()
 
@@ -1089,12 +1094,12 @@ def _repair_building_roughness(mat):
     return True
 
 
-def dedupe_appended_data(*, only_if_pending=False):
+def dedupe_appended_data(*, only_if_pending=False, placed_mesh=None):
     """Collapse the datablocks the appends duplicated.
 
-    Call this once, after a whole batch of assets is appended, never per asset
-    - the cost is one walk over every material node tree, so doing it once for
-    100 assets is 100x cheaper than doing it as they arrive.
+    Single placements repair references to live duplicate images in their
+    owners and let Blender remap group IDs. Bulk loads amortize the material
+    walk across the whole batch, avoiding a full ID remap for every group.
 
     Returns:
         tuple: (images removed, node groups removed)
@@ -1104,10 +1109,18 @@ def dedupe_appended_data(*, only_if_pending=False):
     if _defer():
         return 0, 0
 
-    image_map = _plan_image_dedupe()
+    # The normal HD placement has already relinked and verified this mesh.
+    # A pending second append, bulk load or legacy caller still gets the full pass.
+    scoped = only_if_pending and placed_mesh is not None and placed_mesh.session_uid == _pending_mesh_uid
+    materials = [m for m in placed_mesh.materials if m] if scoped else None
+    image_map = _plan_image_dedupe(already_relinked=scoped)
     group_map = _plan_node_group_dedupe()
 
-    if image_map or group_map:
+    if only_if_pending:
+        _repoint_live_images(image_map, materials)
+        # _collect_dead remaps a live colourise group once. Assigning node_tree
+        # on each instance also rebuilds sockets while the sidebar is blocked.
+    elif image_map or group_map:
         _repoint_nodes(image_map, group_map)
 
     # one batch_remove for both - see _remove_dead
@@ -1115,7 +1128,8 @@ def dedupe_appended_data(*, only_if_pending=False):
     dead_groups = _collect_dead(group_map)
     if dead_images or dead_groups:
         bpy.data.batch_remove(dead_images + dead_groups)
-    dedupe_native_materials()
+    paths = {m.get('nms_material_path') for m in materials} if scoped else None
+    dedupe_native_materials(paths)
     return len(dead_images), len(dead_groups)
 # Compare actual shader state, never only its native filename: builders may
 # have edited a material, and two native parts can use different parameters.
@@ -1144,6 +1158,13 @@ def _native_material_signature(mat):
     tree = mat.node_tree
     if not tree or mat.animation_data or tree.animation_data:
         return None
+    graph = _shader_graph_signature(tree)
+    if graph is None:
+        return None
+    return (_shader_settings(mat), repr(sorted(mat.id_properties_ensure().to_dict().items())), graph)
+
+
+def _shader_graph_signature(tree):
     # Keep unsupported/custom graph features separate instead of guessing.
     nodes = list(tree.nodes)
     indices = {node: i for i, node in enumerate(nodes)}
@@ -1178,17 +1199,16 @@ def _native_material_signature(mat):
     links = tuple(sorted((indices[x.from_node], x.from_socket.identifier,
                           indices[x.to_node], x.to_socket.identifier)
                          for x in tree.links))
-    return (_shader_settings(mat), repr(sorted(mat.id_properties_ensure().to_dict().items())),
-            repr(sorted(tree.id_properties_ensure().to_dict().items())),
+    return (repr(sorted(tree.id_properties_ensure().to_dict().items())),
             tuple(description), links)
 
 
-def dedupe_native_materials():
+def dedupe_native_materials(paths=None):
     """Share byte-equivalent shader settings; keep geometry and textures intact."""
     families = {}
     for mat in bpy.data.materials:
         path = mat.get('nms_material_path')
-        if path and mat.use_nodes and not mat.library:
+        if path and (paths is None or path in paths) and mat.use_nodes and not mat.library:
             families.setdefault(path, []).append(mat)
     duplicates = {}
     for candidates in families.values():
@@ -1218,7 +1238,7 @@ def dedupe_images():
     image_map = _plan_image_dedupe()
     if not image_map:
         return 0
-    _repoint_nodes(image_map, None)
+    _repoint_live_images(image_map)
     return _remove_dead(image_map)
 
 
@@ -1238,57 +1258,102 @@ def dedupe_node_groups():
     return _remove_dead(group_map)
 
 
-def _plan_image_dedupe():
+def _plan_image_dedupe(*, already_relinked=False):
     """Build {duplicate image: canonical image} for images sharing a file."""
-    global _relink_pending
+    global _relink_pending, _pending_mesh_uid
     if _relink_pending:
-        from .. import hd_library
-        hd_library.relink_texture_images()
+        if not already_relinked:
+            from .. import hd_library
+            hd_library.relink_texture_images()
         _relink_pending = False
-    canonical_by_path = {}
-    duplicates = {}
-
+        _pending_mesh_uid = None
+    by_path = {}
     for image in bpy.data.images:
-        filepath = image.filepath
-        if not filepath:
+        if (not image.filepath or image.source != 'FILE' or image.library
+                or image.packed_file or image.is_dirty or image.use_fake_user or image.asset_data):
             continue
-        key = os.path.normcase(bpy.path.abspath(filepath))
-        canonical = canonical_by_path.get(key)
-        if canonical is None:
-            canonical_by_path[key] = image
-        else:
-            duplicates[image] = canonical
+        key = (os.path.normcase(os.path.normpath(bpy.path.abspath(image.filepath))),
+               image.colorspace_settings.name, image.alpha_mode)
+        by_path.setdefault(key, []).append(image)
 
+    duplicates = {}
+    for copies in by_path.values():
+        if len(copies) > 1:
+            # An unused copy can sort before the texture used by the whole ship.
+            canonical = max(copies, key=lambda image: image.users)
+            duplicates.update((image, canonical) for image in copies if image != canonical)
     return duplicates
+
+
+def _repoint_live_images(image_map, materials=None):
+    """Walk only owners actually using duplicate images. Orphans need no node work."""
+    live = {image for image in image_map if image.users}
+    if not live:
+        return
+    if materials is not None:
+        for material in materials:
+            if material.node_tree:
+                _repoint_image_tree(material.node_tree, image_map)
+        live = {image for image in live if image.users}
+        if not live:
+            return
+    for tree in _trees_using(live):
+        _repoint_image_tree(tree, image_map)
+
+
+def _trees_using(live):
+    trees = set()
+    for users in bpy.data.user_map(subset=live).values():
+        for owner in users:
+            tree = owner if isinstance(owner, bpy.types.NodeTree) else getattr(owner, 'node_tree', None)
+            if tree is not None and not tree.library:
+                trees.add(tree)
+    return trees
+
+
+def _repoint_image_tree(tree, image_map):
+    for node in tree.nodes:
+        if node.type in {'TEX_IMAGE', 'TEX_ENVIRONMENT'}:
+            canonical = image_map.get(node.image)
+            if canonical is not None:
+                node.image = canonical
 
 
 def _plan_node_group_dedupe(prefix=COLOURISE_GROUP):
     """Build {duplicate group: canonical group} for the colourise copies."""
     groups = sorted(
-        (group for group in bpy.data.node_groups if group.name.startswith(prefix)),
+        (group for group in bpy.data.node_groups if not group.library
+         and not group.use_fake_user and not group.asset_data and not group.animation_data and
+         (group.name == prefix or group.name.startswith(prefix + '.') and group.name[len(prefix)+1:].isdigit())),
         key=lambda group: group.name,
     )
     if len(groups) < 2:
         return {}
 
-    canonical = groups[0]
-    return {group: canonical for group in groups[1:]}
+    families = {}
+    duplicates = {}
+    for group in groups:
+        interface = tuple((item.identifier, item.name, item.in_out, item.socket_type, _shader_settings(item))
+                          for item in group.interface.items_tree if item.item_type == 'SOCKET')
+        graph = _shader_graph_signature(group)
+        if graph is None:
+            continue
+        key = (group.bl_idname, interface, graph)
+        canonical = families.setdefault(key, group)
+        if canonical != group:
+            duplicates[group] = canonical
+    return duplicates
 
 
 def _repoint_nodes(image_map, group_map):
-    """Swap every duplicate reference in every material for its canonical.
-
-    One pass handles images and node groups together, because the walk itself
-    is the expensive part - the node trees of a hundred appended assets are a
-    few thousand nodes and every attribute read crosses into Blender.
-    """
-    for material_data in bpy.data.materials:
-        node_tree = material_data.node_tree
-        if node_tree is None:
-            continue
+    """Bulk repair visits owners of live duplicates. Orphans have no sockets to repair."""
+    live = {item for mapping in (image_map, group_map) if mapping for item in mapping if item.users}
+    if not live:
+        return
+    for node_tree in _trees_using(live):
         for node in node_tree.nodes:
             node_type = node.type
-            if image_map and node_type == "TEX_IMAGE":
+            if image_map and node_type in {"TEX_IMAGE", "TEX_ENVIRONMENT"}:
                 canonical = image_map.get(node.image)
                 if canonical is not None:
                     node.image = canonical
@@ -1301,9 +1366,8 @@ def _repoint_nodes(image_map, group_map):
 def _collect_dead(duplicate_map):
     """List the duplicates nothing points at any more.
 
-    Anything the node walk didn't reach - a fake user, a reference from
-    somewhere outside the material trees - is handed to user_remap first, so a
-    datablock is never dropped while something still needs it.
+    Remap remaining users, including group instances and references outside
+    material trees. Only IDs whose user count reaches zero may be removed.
     """
     dead = []
     for duplicate, canonical in duplicate_map.items():

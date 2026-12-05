@@ -30,6 +30,10 @@ MUTED=(.70,.65,.78,1)
 ACCENT=(.72,.57,.94,1)
 PRIMARY=(.49,.33,.75,1)
 _sessions={}
+RELEASE_ACTIONS = frozenset({
+    'object.nms_group_objects', 'object.nms_save_as_preset', 'bbe.corvette_export',
+    'bbe.optimizer_export', 'object.nms_export_base_to_save',
+})
 PLUS=__package__.endswith('bbe_plus')
 PREFIX='bbeplus' if PLUS else 'bbe'
 _textures=OrderedDict()
@@ -1213,15 +1217,16 @@ class MenuSurface:
         if event.type == 'LEFTMOUSE':
             # Blender puts a dialog's confirmation button under the pointer. Open it after release.
             identifier = hit.options.get('identifier') if hit else None
-            opens_dialog = identifier == 'object.nms_group_objects' or (
+            opens_dialog = identifier in RELEASE_ACTIONS or (
                 self.menu == 'MENU:BBE_MT_recovery' and identifier == 'bbe.open_recovery')
             target = hit if opens_dialog else None
             if event.value == 'PRESS' and target:
-                self.pressed_dialog_button = target
+                # I/O redraws rebuild the layout while a button is held.
+                self.pressed_dialog_button = (self.menu, identifier, vars(target.options['props']).copy())
                 return {'RUNNING_MODAL'}
             if event.value == 'RELEASE' and getattr(self, 'pressed_dialog_button', None):
                 pressed, self.pressed_dialog_button = self.pressed_dialog_button, None
-                if target is pressed:
+                if target and (self.menu, identifier, vars(target.options['props'])) == pressed:
                     return self.activate(target, context)
                 return {'RUNNING_MODAL'}
         if self.menu=='SETTINGS' and hit is None:

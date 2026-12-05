@@ -5,6 +5,8 @@ import copy
 import json
 import math
 import textwrap
+import time
+import sys
 from pathlib import Path
 import bpy
 import blf
@@ -105,6 +107,67 @@ class Dialog:
         report_error(self, {'ERROR'},str(exc));finish_dialog();return {'CANCELLED'}
 
 
+class BBE_OT_ship_copy_technology(Dialog,bpy.types.Operator):
+    bl_idname='bbe.ship_copy_technology';bl_label='Copy All'
+    bl_description='Copy all technology, exact rolls, slot positions and hyperslots from this draft'
+    def execute(self,context):
+        try:
+            s=state();ship=core.ships(s['root'],s['context'])[s['index']]
+            if s['container']!='Inventory_TechOnly' or not core.occupied(ship):
+                raise ValueError('Select an owned ship and its Technology tab')
+            layout=core.copy_technology_layout(current_inventory())
+            name=core.get(ship,'Name') or f"Ship {s['index']+1}"
+            s['technology_clipboard']={'layout':layout,'name':name}
+            s['move_special']=None
+            s['error']=f'Copied all technology from {name}. Select another ship and Paste All Technology.'
+        except Exception as exc:return self.fail(exc)
+        finish_dialog();return {'FINISHED'}
+
+
+class BBE_OT_ship_paste_technology(Dialog,bpy.types.Operator):
+    bl_idname='bbe.ship_paste_technology';bl_label='Paste All Technology'
+    bl_description='Replace this ship\'s technology and hyperslot layout with the copied snapshot; review before applying'
+    def invoke(self,context,event):
+        try:
+            s=state();ship=core.ships(s['root'],s['context'])[s['index']]
+            if s['container']!='Inventory_TechOnly' or not core.occupied(ship):
+                raise ValueError('Select an owned ship and its Technology tab')
+            if not s.get('technology_clipboard'):raise ValueError('Copy All from a source ship first')
+            self._session=s;self._target=(s['context'],s['index'])
+            self._before=current_inventory()
+            self._clipboard=copy.deepcopy(s['technology_clipboard'])
+            self._replacement=core.paste_technology_layout(self._before,self._clipboard['layout'])
+            self._destination=core.get(ship,'Name') or f"Ship {s['index']+1}"
+            s['busy']=True
+            return context.window_manager.invoke_props_dialog(self,width=560,confirm_text='Replace Technology')
+        except Exception as exc:return self.fail(exc)
+    def draw(self,context):
+        l=i18n.localized_layout(self.layout)
+        l.label(text='Copy from: '+self._clipboard['name'],icon='COPYDOWN')
+        l.label(text='Replace technology on: '+self._destination,icon='PASTEDOWN')
+        layout=self._clipboard['layout']
+        hyperslots=sum(v['Type']['InventorySpecialSlotType']=='TechBonus' for v in layout['SpecialSlots'])
+        l.label(text=f"{len(layout['Slots'])} technologies, {len(layout['ValidSlotIndices'])} unlocked cells, {hyperslots} hyperslots")
+        l.label(text='Replaces all existing technology, unlocked cells and hyperslot positions.')
+        l.label(text='Preserves exact module rolls, charge, damage and installation state.')
+        l.label(text='Cargo, ship identity, class and base stats stay unchanged.')
+        l.label(text='Ship-specific technology may not work on a different ship type.',icon='INFO')
+        l.label(text='Applied to the draft only. Use Save Changes to write the game save.')
+    def execute(self,context):
+        try:
+            s=state()
+            if (s is not getattr(self,'_session',None) or
+                (s['context'],s['index'])!=self._target or
+                s['container']!='Inventory_TechOnly' or current_inventory()!=self._before or
+                s.get('technology_clipboard')!=self._clipboard):
+                raise ValueError('The ship or copied technology changed. Review Paste All Technology again.')
+            store_inventory(self._replacement)
+            s['selected']=(0,0);s['move_special']=None;s['context_menu']=None;s['discard']=False
+            s['error']=f"Replaced technology on {self._destination} from {self._clipboard['name']} in the draft."
+        except Exception as exc:return self.fail(exc)
+        finish_dialog();return {'FINISHED'}
+
+
 class BBE_OT_ship_class(Dialog,bpy.types.Operator):
     bl_idname='bbe.ship_class';bl_label='Ship Class'
     ship_class:bpy.props.EnumProperty(translation_context="BBEExtendedInterface", name='Class',items=[(v,v+' class','') for v in ('C','B','A','S')])
@@ -202,12 +265,18 @@ class BBE_OT_ship_item(Dialog,bpy.types.Operator):
     bl_description='Edit this item quantity or procedural roll, or remove the selected item from the draft'
     action:bpy.props.EnumProperty(translation_context="BBEExtendedInterface", items=[('EDIT','Edit',''),('REMOVE','Remove','')])
     amount:bpy.props.IntProperty(name='Quantity / charge',min=-1,max=2147483647)
-    roll:bpy.props.StringProperty(name='Procedural roll',description='Decimal RNG suffix after #. Changing it rerolls the upgrade; stats are calculated by the game')
+    roll:bpy.props.StringProperty(name='Procedural roll',description='Decimal RNG suffix after #. Preview the module bonuses below before applying',options={'TEXTEDIT_UPDATE'})
     existing:bpy.props.EnumProperty(translation_context="BBEExtendedInterface", name='Reuse existing roll',items=roll_choices)
+    manual:bpy.props.BoolProperty(default=False,options={'HIDDEN','SKIP_SAVE'})
     def invoke(self,context,event):
         state()['busy']=True
         item=at(current_inventory(),state()['selected'])
         if not item:return self.fail(ValueError('Select an item first'))
+        if self.action=='EDIT' and not self.manual:
+            from . import ship_roll_finder
+            if ship_roll_finder.supported(item):
+                ship_roll_finder.open_search(sys.modules[__name__])
+                redraw();return {'FINISHED'}
         self.amount=item['Amount'];self.roll=item['Id'].split('#',1)[1] if '#' in item['Id'] else ''
         self.existing='KEEP'
         return context.window_manager.invoke_props_dialog(self,width=470)
@@ -225,7 +294,13 @@ class BBE_OT_ship_item(Dialog,bpy.types.Operator):
             l.label(text=f"Charge capacity: {item['MaxAmount']}")
         if '#' in item['Id'] or catalog.info(item).get('procedural'):
             l.prop(self,'roll');l.prop(self,'existing')
-            l.label(text='Rolls are not ranked. Final upgrade stats are calculated in game.')
+        if item['Type']['InventoryType']=='Technology':
+            preview=copy.deepcopy(item)
+            if self.roll:
+                try:catalog.set_roll(preview,self.existing if self.existing!='KEEP' else self.roll)
+                except ValueError:
+                    l.label(text='Enter a decimal roll from 00000 to 99999.',icon='ERROR');return
+            draw_bonus_details(l,preview)
     def execute(self,context):
         from . import ship_inventory as catalog
         try:
@@ -243,6 +318,36 @@ class BBE_OT_ship_item(Dialog,bpy.types.Operator):
                 if self.roll:catalog.set_roll(item,self.existing if self.existing!='KEEP' else self.roll)
             store_inventory(inv)
         except Exception as exc:return self.fail(exc)
+        finish_dialog();return {'FINISHED'}
+
+
+def draw_bonus_details(layout,item):
+    from . import ship_technology_stats
+    detail=ship_technology_stats.details(item)
+    box=layout.box()
+    box.label(text='Technology bonuses',icon='INFO')
+    for name,value in detail['rows']:
+        row=box.row();row.label(text=name);row.label(text=value)
+    for note in detail['notes']:
+        for line in textwrap.wrap(note,68):box.label(text=line)
+
+
+class BBE_OT_ship_technology_details(Dialog,bpy.types.Operator):
+    bl_idname='bbe.ship_technology_details';bl_label='Technology Bonuses'
+    bl_description='Inspect this module bonus values before supercharge and adjacency'
+    def invoke(self,context,event):
+        item=at(current_inventory(),state()['selected'])
+        if not item:return self.fail(ValueError('Select a technology first'))
+        state()['busy']=True
+        return context.window_manager.invoke_props_dialog(self,width=520,confirm_text='Close')
+    def draw(self,context):
+        from . import ship_inventory as catalog
+        item=at(current_inventory(),state()['selected'])
+        l=i18n.localized_layout(self.layout)
+        if item:
+            l.label(text=catalog.info(item).get('name') or item['Id'])
+            l.label(text=item['Id']);draw_bonus_details(l,item)
+    def execute(self,context):
         finish_dialog();return {'FINISHED'}
 
 
@@ -624,6 +729,10 @@ def draw_overlay(self):
     region=bpy.context.region;w,h=region.width,region.height
     FRAME={'pos':[],'colour':[],'icon_pos':[],'icon_uv':[],'overlay_pos':[],'overlay_colour':[],'text':[]}
     gpu.state.blend_set('ALPHA');rect(0,0,w,h,(.022,.03,.045,1));self._buttons=[];self._cells=[];self._popup_buttons=[]
+    if s.get('roll_search') is not None:
+        from . import ship_roll_finder
+        ship_roll_finder.draw(sys.modules[__name__],self,region)
+        flush_frame();gpu.state.blend_set('NONE');return
     def button(x,y,bw,title,action,active=False,enabled=True,warning=None):
         rect(x,y,bw,27,(.12,.31,.45,1) if active else (.09,.12,.17,1))
         text(x+7,y+(15 if warning else 8),('! ' if warning else '')+title,11 if warning else 12,(1,.32,.32,1) if warning else (.88,.91,.96,1) if enabled else (.4,.44,.5,1),width=bw-10)
@@ -669,6 +778,13 @@ def draw_overlay(self):
     for i,(label,action) in enumerate((('Add item','insert'),('Edit / Roll','edit'),('Remove','remove'),('Unlock All','unlock'),('Move Hyperslot','special'))):
         button(255+i*112,h-108,105,label,(action,None))
     button(815,h-108,132,'Edit Ship Stats...',('stats',None))
+    if s['container']=='Inventory_TechOnly':
+        copy_x,copy_y=(954,h-108) if w>=1250 else (526,h-70)
+        button(copy_x,copy_y,96,'Copy All',('copy_technology',None))
+        clipboard=s.get('technology_clipboard')
+        if clipboard:
+            button(copy_x+103,copy_y,182,'Paste All Technology',('paste_technology',None))
+            if w>=1250:text(530,h-62,'Copied: '+clipboard['name'],12,width=w-560)
     from . import ship_inventory as catalog
     inv=current_inventory();linked=catalog.links(inv);x0,top,cw,ch=layout_geometry(region)
     valid={(v['X'],v['Y']) for v in inv.get('ValidSlotIndices',[])}
@@ -726,30 +842,56 @@ def draw_overlay(self):
             value=core.get(stat,'Value',0)
             text(panel+12,h-218-i*32,name,12,width=115)
             button(panel+127,h-227-i*32,min(135,w-panel-160),f'{value:.4f}',('stats',None))
-        text(panel+12,h-340,'Technology output is calculated in game.',11,(.65,.75,.85,1))
+        text(panel+12,h-340,'Hover technology to inspect its bonuses.',11,(.65,.75,.85,1))
     if len(specials)>4:text(255,105,f'{len(specials)} hyperslots: more than 4 may cause instability. Existing slots are preserved.',12,(1,.65,.3,1))
     selected=at(inv,s['selected'])
     details=(catalog.info(selected).get('name') or selected['Id'])+'  |  '+selected['Id'] if selected else 'Select a slot'
-    text(255,81,details,14,width=w-275)
-    text(255,58,'Drag to move/swap | Right-click to edit roll/quantity | Right-click > Move Hyperslot, then click destination',12,width=w-275)
+    has_technology=selected and selected.get('Type',{}).get('InventoryType')=='Technology'
+    text(255,81,details,14,width=w-435 if has_technology else w-275)
+    if has_technology:button(w-165,74,145,'View Bonuses...',('technology_details',None))
+    text(255,58,'Hover / double-click for bonuses | Drag to move/swap | Right-click for edit and hyperslot options',12,width=w-275)
     text(255,38,'Purple SC = supercharged | Coloured border = adjacent technology family | Diagonals do not link',12,width=w-275)
     text(18,13,s.get('error','Edits stay in this draft until Save Changes.'),12,(1,.75,.38,1),w-36)
+    # Finish all grid labels before painting the popup. GPU geometry and text
+    # are batched separately, so sharing a batch put item titles over the menu.
+    flush_frame()
+    FRAME={'pos':[],'colour':[],'icon_pos':[],'icon_uv':[],'overlay_pos':[],'overlay_colour':[],'text':[]}
     if s.get('context_menu') is not None:
         choices=[]
-        if selected:choices.extend((('Edit quantity / roll','edit'),('Remove item','remove')))
+        if has_technology:choices.append(('View bonuses','technology_details'))
+        if selected:choices.extend((('Edit / Roll' if has_technology else 'Edit quantity','edit'),('Remove item','remove')))
         elif s['selected'] in valid:choices.append(('Add item','insert'))
         if s['container']=='Inventory_TechOnly' and s['selected'] in specials:
             choices.append(('Move Hyperslot','special'))
         if choices:
             mx,my=s['context_menu'];mw=200;mh=6+len(choices)*29
             left=max(0,min(mx,w-mw-2));bottom=max(0,min(my-mh,h-mh-2))
-            icon_overlay(left,bottom,mw,mh,(.035,.05,.075,.98))
+            icon_overlay(left,bottom,mw,mh,(.035,.05,.075,1))
             for i,(label,op) in enumerate(choices):
                 py=bottom+mh-3-(i+1)*29
-                icon_overlay(left+3,py,mw-6,27,(.09,.15,.22,.98))
+                icon_overlay(left+3,py,mw-6,27,(.09,.15,.22,1))
                 text(left+10,py+8,label,12,width=mw-18)
                 self._popup_buttons.append((left+3,py,mw-6,27,(op,None)))
-    flush_frame();gpu.state.blend_set('NONE')
+    flush_frame()
+    # Draw a separate pass so underlying grid text cannot bleed through the card.
+    hover=cells.get(getattr(self,'_hover',None))
+    if hover and hover.get('Type',{}).get('InventoryType')=='Technology' and not s.get('busy') and not s.get('context_menu') and not self._drag and not s.get('move_special'):
+        from . import ship_technology_stats
+        detail=ship_technology_stats.details(hover)
+        lines=[(detail['title'],15), (detail['id'],11)]
+        lines.extend((name+':  '+value,13) for name,value in detail['rows'])
+        lines.extend((line,11) for note in detail['notes'] for line in textwrap.wrap(note,55))
+        if getattr(self,'_hover',None) in specials:lines.append(('Supercharged slot: extra slot effects not included.',11))
+        lines.append(('Double-click for details. Edit / Roll previews changes.',11))
+        tw=min(420,w-16);th=24+len(lines)*23
+        mx,my=getattr(self,'_mouse',(255,top))
+        tx=mx+18 if mx+18+tw<w else mx-tw-18
+        tx=max(8,min(tx,w-tw-8));ty=max(8,min(my-th-12,h-th-8))
+        FRAME={'pos':[],'colour':[],'icon_pos':[],'icon_uv':[],'overlay_pos':[],'overlay_colour':[],'text':[]}
+        rect(tx-1,ty-1,tw+2,th+2,(.33,.54,.7,1));rect(tx,ty,tw,th,(.025,.045,.07,1))
+        for i,(line,size) in enumerate(lines):text(tx+12,ty+th-25-i*23,line,size,width=tw-24)
+        flush_frame()
+    gpu.state.blend_set('NONE')
 
 
 
@@ -771,7 +913,7 @@ class BBE_OT_ship_management_window(bpy.types.Operator):
             if SESSION is None:raise ValueError('Open Ship Management from a Corvette save')
             self._area=context.area;self._space=context.space_data;self._ui_flags={p:getattr(self._space,p) for p in ('show_region_ui','show_region_toolbar','show_region_header')}
             for p in self._ui_flags:setattr(self._space,p,False)
-            self._region=next(r for r in context.area.regions if r.type=='WINDOW');self._buttons=[];self._cells=[];self._popup_buttons=[];self._drag=None
+            self._region=next(r for r in context.area.regions if r.type=='WINDOW');self._buttons=[];self._cells=[];self._popup_buttons=[];self._drag=None;self._hover=None;self._mouse=(0,0);self._last_click=None
             self._space.shading.type='SOLID'
             HANDLER=bpy.types.SpaceView3D.draw_handler_add(draw_overlay,(self,),'WINDOW','POST_PIXEL')
             ACTIVE_UI=self
@@ -789,6 +931,9 @@ class BBE_OT_ship_management_window(bpy.types.Operator):
         s=SESSION
         if not s:return self.close()
         if s['busy']:return {'PASS_THROUGH'}
+        if s.get('roll_search') is not None:
+            from . import ship_roll_finder
+            return ship_roll_finder.modal(sys.modules[__name__],self,event)
         if event.type=='ESC' and event.value=='PRESS':
             if s.get('context_menu') is not None:
                 s['context_menu']=None;redraw();return {'RUNNING_MODAL'}
@@ -801,7 +946,13 @@ class BBE_OT_ship_management_window(bpy.types.Operator):
         mx,my=event.mouse_x-self._region.x,event.mouse_y-self._region.y
         hit=lambda box:box[0]<=mx<=box[0]+box[2] and box[1]<=my<=box[1]+box[3]
         cell=next((b[4] for b in self._cells if hit(b)),None)
+        self._hover=cell;self._mouse=(mx,my)
         try:
+            if event.type=='LEFTMOUSE' and event.value=='DOUBLE_CLICK' and cell is not None:
+                item=at(current_inventory(),cell)
+                if item and item.get('Type',{}).get('InventoryType')=='Technology':
+                    s['selected']=cell;self._drag=None;s['context_menu']=None;self._last_click=None
+                    bpy.ops.bbe.ship_technology_details('INVOKE_DEFAULT');return {'RUNNING_MODAL'}
             if event.type=='RIGHTMOUSE' and event.value=='PRESS':
                 s['context_menu']=(mx,my) if cell is not None else None
                 if cell is not None:s['selected']=cell
@@ -816,9 +967,19 @@ class BBE_OT_ship_management_window(bpy.types.Operator):
             if event.type=='LEFTMOUSE' and event.value=='RELEASE' and self._drag:
                 start,special=self._drag;self._drag=None
                 if cell is not None and cell!=start:
+                    self._last_click=None
                     inv=current_inventory()
                     core.move_item(inv,start,cell)
                     store_inventory(inv);s['selected']=cell;s['discard']=False
+                elif cell==start:
+                    # Modal handlers do not consistently receive DOUBLE_CLICK.
+                    # Recognize two stationary releases without changing drag/swap.
+                    now=time.monotonic();previous=self._last_click;self._last_click=(cell,now,mx,my)
+                    if previous and previous[0]==cell and now-previous[1]<.4 and abs(mx-previous[2])+abs(my-previous[3])<8:
+                        item=at(current_inventory(),cell)
+                        if item and item.get('Type',{}).get('InventoryType')=='Technology':
+                            self._last_click=None
+                            bpy.ops.bbe.ship_technology_details('INVOKE_DEFAULT');return {'RUNNING_MODAL'}
             elif event.value=='PRESS' and event.type in ('LEFTMOUSE','RIGHTMOUSE'):
                 action=menu_action or next((b[4] for b in self._buttons if hit(b)),None)
                 if cell is not None:
@@ -827,8 +988,9 @@ class BBE_OT_ship_management_window(bpy.types.Operator):
                         inv=current_inventory();core.move_supercharge(inv,s['move_special'],cell);store_inventory(inv);s['move_special']=None;s['error']='Hyperslot moved; total count unchanged.'
                     else:self._drag=(cell,False)
                 if action:
+                    self._last_click=None
                     op,arg=action;s['error']='';s['discard']=False
-                    if op in ('context','ship','container','move'):s['move_special']=None;self._drag=None
+                    if op in ('context','ship','container','move','copy_technology','paste_technology'):s['move_special']=None;self._drag=None;self._hover=None
                     if op=='context':s['context']=arg;s['index']=0;self._cells=[]
                     elif op=='ship':s['index']=arg;self._cells=[]
                     elif op=='container':s['container']=arg;self._cells=[]
@@ -852,9 +1014,12 @@ class BBE_OT_ship_management_window(bpy.types.Operator):
                         elif op=='replace':bpy.ops.bbe.ship_replace_file('INVOKE_DEFAULT')
                         elif op=='repair':bpy.ops.bbe.corvette_repair_keep('INVOKE_DEFAULT', in_manager=True)
                         elif op=='stats':bpy.ops.bbe.ship_stats('INVOKE_DEFAULT')
+                        elif op=='technology_details':bpy.ops.bbe.ship_technology_details('INVOKE_DEFAULT')
                         elif op=='add':bpy.ops.bbe.ship_add('INVOKE_DEFAULT')
                         elif op=='save':bpy.ops.bbe.ship_save('INVOKE_DEFAULT')
                         elif op=='insert':bpy.ops.bbe.ship_insert('INVOKE_DEFAULT')
+                        elif op=='copy_technology':bpy.ops.bbe.ship_copy_technology()
+                        elif op=='paste_technology':bpy.ops.bbe.ship_paste_technology('INVOKE_DEFAULT')
                         elif op in ('edit','remove'):bpy.ops.bbe.ship_item('INVOKE_DEFAULT',action='REMOVE' if op=='remove' else 'EDIT')
         except Exception as exc:s['error']=str(exc);s['busy']=False
         self._area.tag_redraw();return {'RUNNING_MODAL'}
@@ -1014,6 +1179,7 @@ class BBE_OT_ship_management(bpy.types.Operator):
 
 
 CLASSES=(BBE_PG_ship_catalog_item,BBE_PG_ship_catalog,BBE_UL_ship_catalog,BBE_PG_ship_keep,BBE_UL_ship_keep,BBE_PG_ship_stat,BBE_OT_ship_class,BBE_OT_ship_stats,BBE_OT_ship_add,BBE_OT_ship_item,BBE_OT_ship_insert,BBE_OT_ship_replace_file,BBE_OT_ship_replace_review,BBE_OT_ship_save,BBE_OT_ship_link_status,BBE_OT_ship_duplicate,BBE_OT_ship_move_hyperslot,BBE_OT_ship_discard,BBE_OT_ship_lost,BBE_OT_ship_management_window,BBE_OT_ship_management)
+CLASSES+=(BBE_OT_ship_copy_technology,BBE_OT_ship_paste_technology,BBE_OT_ship_technology_details)
 
 def register():
     for cls in CLASSES:bpy.utils.register_class(cls)

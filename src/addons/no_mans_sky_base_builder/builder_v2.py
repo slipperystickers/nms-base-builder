@@ -257,10 +257,25 @@ def _deserialise_from_data(data, progress):
     progress.update(1.0, 'Import complete')
 
 
+def uniform_placement(matrix):
+    """Keep valid uniform transforms, including reflected ones, at their original size."""
+    axes = matrix.to_3x3()
+    sizes = [axis.length for axis in axes.col]
+    if (min(sizes) > 0 and max(sizes) - min(sizes) <= 1e-5 * max(sizes)
+            and axes.is_orthogonal_axis_vectors):
+        return matrix
+    return mathutils.Matrix.LocRotScale(matrix.translation, matrix.to_quaternion(), None)
+
+
 def placement_from_target(object_id, target):
     if target is None or not target.select_get():
         return None
+    from . import cable_connections as cables
     matrix = target.matrix_world.copy()
+    if object_id not in cables.KINDS:
+        if cables.placement_kind(target):
+            return mathutils.Matrix.Translation(matrix.translation) @ X_ROT_90
+        matrix = uniform_placement(matrix)
     if object_id in FORSAKEN_PARTS and not str(target.get('ObjectID', '')).startswith('B_'):
         location, rotation, scale = matrix.decompose()
         return mathutils.Matrix.Translation(location) @ X_ROT_90 @ mathutils.Matrix.Diagonal((*scale, 1.0))
@@ -342,7 +357,7 @@ def add_part(
         user_data = Part.DEFAULT_USER_DATA
     # Only a new library append can duplicate shared shader data. Repeated
     # placements reuse the same mesh and need no whole-scene cleanup pass.
-    materials_v2.dedupe_appended_data(only_if_pending=True)
+    materials_v2.dedupe_appended_data(only_if_pending=True, placed_mesh=bpy_object.data)
     materials_v2.recolour_from_user_data([bpy_object], user_data)
 
     # wrap it so callers get the interface they expect from builder.add_part
@@ -767,7 +782,7 @@ def load_high_res_mesh(object_id, asset_index=None, *, force=False):
     # colourise node group with it. A caller inside a deferred block is not
     # going to call the collapse itself, so tell it there is now something to
     # collapse - see materials_v2.note_appended_data.
-    materials_v2.note_appended_data()
+    materials_v2.note_appended_data(mesh)
     correct_hd_display(mesh, object_id)
     return mesh if _relink_mesh_textures(mesh) else None
 
@@ -896,6 +911,10 @@ PROXY_MESH_TAG = "nms_proxy_id"
 PROXY_PLACEMENT_TAG = "nms_proxy_placement"
 
 
+def proxy_revision(object_id):
+    return simple_library.HAB_REVISIONS.get(object_id, MESH_REVISIONS.get(object_id))
+
+
 def load_proxy_mesh(object_id):
     """Get the uncoloured fbx proxy mesh for an id, importing it on first use.
 
@@ -913,7 +932,7 @@ def load_proxy_mesh(object_id):
     mesh_name = PROXY_MESH_PREFIX + object_id
     cached = bpy.data.meshes.get(mesh_name)
     if cached is not None and cached.get(PROXY_MESH_TAG) == object_id:
-        revision = MESH_REVISIONS.get(object_id)
+        revision = proxy_revision(object_id)
         if (revision is None or cached.get(MESH_REVISION_TAG) == revision) and (
                 not mirror_pivot.has_pivot(object_id) or
                 cached.get(mirror_pivot.MESH_TAG) == object_id):
@@ -935,8 +954,8 @@ def load_proxy_mesh(object_id):
         mesh.name = mesh_name
         mirror_pivot.normalize_mesh(mesh, object_id)
         mesh[PROXY_MESH_TAG] = object_id
-        if object_id in MESH_REVISIONS:
-            mesh[MESH_REVISION_TAG] = MESH_REVISIONS[object_id]
+        if proxy_revision(object_id) is not None:
+            mesh[MESH_REVISION_TAG] = proxy_revision(object_id)
         return mesh
     fbx_path = BUILDER.get_obj_path(object_id)
     if not fbx_path or not os.path.isfile(fbx_path):
@@ -1033,7 +1052,7 @@ def _find_proxy_placement_mesh(key):
     """
     mesh = bpy.data.meshes.get("%s_%s" % key)
     if mesh is not None and mesh.get(PROXY_PLACEMENT_TAG) == "%s/%s" % key:
-        revision = MESH_REVISIONS.get(key[0])
+        revision = proxy_revision(key[0])
         if ((revision is not None and mesh.get(MESH_REVISION_TAG) != revision) or
                 (key[0] in NEW_COCKPITS and
                  mesh.get('bbe_forsaken_revision') != COCKPIT_BASE_REVISION) or

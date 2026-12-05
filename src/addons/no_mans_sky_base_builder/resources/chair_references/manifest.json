@@ -1,0 +1,65 @@
+{
+  "version": 2,
+  "chair": "S_CHAIR0",
+  "native_displacement": "(0, scale-1, 1.032332*(scale-1))",
+  "calibrated_scale_range": [
+    0.001,
+    1
+  ],
+  "pose": "0h_sit_sofa_breathe frame 0; backpack/cape excluded",
+  "origin": "Native upholstered-chair anchor, shared by both qualities and standalone assets.",
+  "gek_fit": "Registered to the calibrated Anomaly hip height and knee depth. Native Gek size is retained. Chair fit is verified in Blender.",
+  "model_paths_relative_to": "resources",
+  "detailed_textures": "Resolve each image by its bbe_character_texture filename in the installed HD Character References pack (character_references/textures).",
+  "models": [
+    {
+      "race": "ASTRO_DEFAULT",
+      "simple": "character_references/ASTRO_DEFAULT_CHAIR.blend",
+      "detailed": "chair_references/detailed/ASTRO_DEFAULT_CHAIR.blend",
+      "simple_triangles": 12000,
+      "detailed_triangles": 26158
+    },
+    {
+      "race": "ASTRO_ARMOURED",
+      "simple": "character_references/ASTRO_ARMOURED_CHAIR.blend",
+      "detailed": "chair_references/detailed/ASTRO_ARMOURED_CHAIR.blend",
+      "simple_triangles": 11999,
+      "detailed_triangles": 111706
+    },
+    {
+      "race": "GEK_DEFAULT",
+      "simple": "character_references/GEK_DEFAULT_CHAIR.blend",
+      "detailed": "chair_references/detailed/GEK_DEFAULT_CHAIR.blend",
+      "simple_triangles": 11999,
+      "detailed_triangles": 39175
+    },
+    {
+      "race": "KORVAX_DEFAULT",
+      "simple": "character_references/KORVAX_DEFAULT_CHAIR.blend",
+      "detailed": "chair_references/detailed/KORVAX_DEFAULT_CHAIR.blend",
+      "simple_triangles": 12000,
+      "detailed_triangles": 32072
+    },
+    {
+      "race": "VYKEEN_DEFAULT",
+      "simple": "character_references/VYKEEN_DEFAULT_CHAIR.blend",
+      "detailed": "chair_references/detailed/VYKEEN_DEFAULT_CHAIR.blend",
+      "simple_triangles": 12000,
+      "detailed_triangles": 39072
+    },
+    {
+      "race": "FOURTH_DEFAULT",
+      "simple": "character_references/FOURTH_DEFAULT_CHAIR.blend",
+      "detailed": "chair_references/detailed/FOURTH_DEFAULT_CHAIR.blend",
+      "simple_triangles": 11999,
+      "detailed_triangles": 35160
+    },
+    {
+      "race": "BUI_DEFAULT",
+      "simple": "character_references/BUI_DEFAULT_CHAIR.blend",
+      "detailed": "chair_references/detailed/BUI_DEFAULT_CHAIR.blend",
+      "simple_triangles": 12000,
+      "detailed_triangles": 160441
+    }
+  ]
+}

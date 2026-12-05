@@ -88,6 +88,8 @@ class BuildTool(bpy.types.PropertyGroup):
             )
             return
         
+        followers = curve.selected_followers_with_guide(selected_objects)
+        selected_objects = [obj for obj in selected_objects if obj not in followers]
         hierarchy_data = {}
         hierarchy_results = []
         if objects_to_mirror is None and not auto_duplicate:
@@ -357,8 +359,6 @@ class BuildTool(bpy.types.PropertyGroup):
             # Perform duplication along curve.
             curve.duplicate_along_curve( dup_object, curve_object, number_of_objects, radius_multiplier )
             
-            # lock all objects on curve so that only curve is selectable
-            curve.lock_all_objects(curve_object)
             
         blend_utils.select(curve_object)
         from ..curve_tools import open_viewport_controls
@@ -406,7 +406,10 @@ class BuildTool(bpy.types.PropertyGroup):
         # Get Selected item.
         #target = blend_utils.get_current_selection()
         duplicates = []
+        followers = curve.selected_followers_with_guide(selected_objects)
         for target in selected_objects:
+            if target in followers:
+                continue
             
             if "ObjectID" not in target and "PresetID" not in target and not curve_links.guide_id(target):
                 message = (

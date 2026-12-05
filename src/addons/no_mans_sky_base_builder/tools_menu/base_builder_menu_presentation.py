@@ -64,6 +64,8 @@ class VIEW3D_PT_nms_base_builder(bpy.types.Panel):
 
 
 def draw_builder_contents(layout, context):
+    from .. import corvette_cables
+    corvette_cables.draw_mode(layout, context)
     draw_builder_preferences(layout, context)
     wasd_navigation.draw_controls(layout, context)
     from .. import viewport_cutaway

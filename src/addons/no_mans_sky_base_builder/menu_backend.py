@@ -112,6 +112,8 @@ def style(root,key):
         action(row,'object.nms_group_objects','Group','group');action(row,'object.nms_ungroup_objects','Ungroup','ungroup')
         label(left,'Orientation');row=left.row();row.options['equal']=True
         action(row,'object.nms_mirror','Mirror','flip-horizontal-2');action(row,'object.nms_flip','Flip','flip-vertical-2')
+        from . import corvette_cables
+        corvette_cables.draw_mode(left, bpy.context)
         action(right,'bbe.toggle_auto_snap','Auto-Snap','magnet').options.update(switch=True,depress=auto_snap_enabled())
         snap_defaults=dict(prev_target=False,next_target=False,prev_source=False,next_source=False)
         action(right,'object.nms_snap','Snap','magnet',**snap_defaults).options['primary']=True

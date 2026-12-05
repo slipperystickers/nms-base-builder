@@ -21,6 +21,13 @@ def selection(context, source):
 
 def deletion_targets(scene, selected, source, hierarchy):
     targets = set(selected)
+    from . import shapes
+    for obj in selected:
+        if obj.get(shapes.ROOT):
+            targets.update(shapes.shape_parts(obj))
+    for obj in tuple(targets):
+        if shapes.INDEX in obj:
+            targets.update(child for child in obj.children_recursive if child.get(shapes.HELPER))
     prefabs = {obj for obj in selected if obj.get('PresetID')}
     if prefabs:
         # Each placement has its own control, even when multiple copies have
@@ -69,6 +76,38 @@ def binding(point):
     return None
 
 
+def keeps_endpoint(user):
+    if isinstance(user, (bpy.types.Collection, bpy.types.Scene)):
+        return False
+    if isinstance(user, bpy.types.Object) and user.get('ObjectID') in cables.KINDS:
+        # Scene-local Delete may leave the removed span's drivers in bpy.data.
+        return bool(user.users_collection or user.use_fake_user or user.users_scene)
+    return True
+
+
+def remove_orphan_ends(scene, candidate_ids):
+    # Native Delete can bypass the BBE operator (for example via operator search).
+    # A loose junction placed on purpose never appears in the removed span's ends.
+    candidates = {obj for obj in scene.objects if obj.session_uid in candidate_ids
+                  and is_point(obj) and obj.is_editable and binding(obj) is None
+                  and cables.free_control(obj) and len(obj.users_scene) == 1}
+    if not candidates:
+        return
+    # Include name-only rigs and adapters from older .blend files.
+    for obj in scene.objects:
+        if obj.get('ObjectID') in cables.KINDS:
+            candidates.difference_update(cables.endpoints(obj))
+        elif is_point(obj):
+            candidates.discard(binding(obj))
+        if not candidates:
+            return
+    users = bpy.data.user_map(subset=candidates)
+    unused = {point for point in candidates if not any(
+        keeps_endpoint(user) for user in users.get(point, ()))}
+    if unused:
+        bpy.data.batch_remove(unused)
+
+
 class DeletePlan:
     def __init__(self, scene, targets):
         self.targets = targets
@@ -108,6 +147,8 @@ class DeletePlan:
         return bool(self.attached or self.selected_spans or self.bound)
 
     def apply(self, context, remove_attached, global_delete):
+        from . import shape_pieces
+        piece_edits = shape_pieces.prepare_delete(self.targets)
         spans = self.selected_spans | (self.attached if remove_attached else set())
         points = set(self.bound)
         for span in spans:
@@ -126,7 +167,7 @@ class DeletePlan:
         for point in points:
             other_users = users.get(point, set()) - self.targets - spans - points
             if (self.incident.get(point, set()) - spans or
-                    any(not isinstance(user, (bpy.types.Collection, bpy.types.Scene)) for user in other_users)):
+                    any(keeps_endpoint(user) for user in other_users)):
                 keep.add(point)
         # Old rigs can drive one endpoint from another. Keep the entire chain
         # if an outside object still uses its last endpoint.
@@ -172,6 +213,7 @@ class DeletePlan:
             if not folder.objects and not folder.children and folder.users == 1:
                 bpy.data.collections.remove(folder)
         wire_selection.invalidate()
+        shape_pieces.finish_delete(context, piece_edits)
 
 
 def make_plan(context, source, hierarchy=False):
@@ -180,10 +222,12 @@ def make_plan(context, source, hierarchy=False):
         return None
     targets = deletion_targets(context.scene, selected, source, hierarchy)
     has_prefab = any(obj.get('PresetID') for obj in selected)
-    if not has_prefab and not any(obj.get('ObjectID') or is_point(obj) for obj in targets):
+    from . import shapes
+    has_shape = any(obj.get(shapes.ROOT) or shapes.INDEX in obj for obj in targets)
+    if not has_prefab and not has_shape and not any(obj.get('ObjectID') or is_point(obj) for obj in targets):
         return None
     plan = DeletePlan(context.scene, targets)
-    return plan if has_prefab or plan.relevant else None
+    return plan if has_prefab or has_shape or plan.relevant else None
 
 
 def ask(operator, context, plan):
@@ -282,7 +326,7 @@ def wrap_menu(original, native_id):
     def wrapper(menu, context):
         source = 'OUTLINER' if native_id == 'outliner.delete' else 'VIEWPORT'
         if context.mode == 'OBJECT' and any(
-                obj.get('ObjectID') or obj.get('PresetID') or is_point(obj) for obj in selection(context, source)):
+                obj.get('ObjectID') or obj.get('PresetID') or obj.get('bbe_shape_controller') or is_point(obj) for obj in selection(context, source)):
             menu = SimpleNamespace(layout=_DeleteLayout(menu.layout, native_id))
         return original(menu, context)
     return wrapper

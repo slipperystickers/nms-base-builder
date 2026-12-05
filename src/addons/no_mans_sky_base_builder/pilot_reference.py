@@ -414,6 +414,22 @@ class BBE_OT_pilot_action(bpy.types.Operator):
 _anchors = {}
 
 
+def picker_position(context, width, height):
+    from .bubble_controls import fixed_panel_position, projected_bounds
+    scale = context.preferences.system.ui_scale
+    right = context.region.width-60*scale
+    for region in context.area.regions:
+        if region.type == 'UI' and region.width > 1:
+            right -= region.width
+    key = (context.window.as_pointer(), context.area.as_pointer(), context.region.as_pointer())
+    bounds = projected_bounds(context, context.active_object) or (0, 0, 0, 0)
+    if key not in _anchors and len(_anchors) > 64:
+        _anchors.clear()
+    (x, y), _anchors[key] = fixed_panel_position(_anchors.get(key), bounds, [bounds],
+        (60*scale, 40*scale, right, context.region.height-100*scale), (width, height), height)
+    return x, y
+
+
 class BBE_GGT_pilot_reference(bpy.types.GizmoGroup):
     bl_idname = 'BBE_GGT_pilot_reference'
     bl_label = 'Pilot reference'
@@ -453,20 +469,10 @@ class BBE_GGT_pilot_reference(bpy.types.GizmoGroup):
         self.card.buttons = tuple(b for b, _ in self.buttons)
 
     def draw_prepare(self, context):
-        from .bubble_controls import fixed_panel_position, projected_bounds
         scale = context.preferences.system.ui_scale
         choice_rows = (len(RACES) + 1) // 2
         width, height = 310*scale, (106 + 29*choice_rows)*scale
-        right = context.region.width-60*scale
-        for region in context.area.regions:
-            if region.type == 'UI' and region.width > 1:
-                right -= region.width
-        key = (context.window.as_pointer(), context.area.as_pointer(), context.region.as_pointer())
-        bounds = projected_bounds(context, context.active_object) or (0, 0, 0, 0)
-        if key not in _anchors and len(_anchors) > 64:
-            _anchors.clear()
-        (x, y), _anchors[key] = fixed_panel_position(_anchors.get(key), bounds, [bounds],
-            (60*scale, 40*scale, right, context.region.height-100*scale), (width, height), height)
+        x, y = picker_position(context, width, height)
         obj = preview(context)
         self.card.matrix_basis = Matrix.Translation((x, y, 0))
         self.card.width, self.card.height, self.card.font_size = width, height, 11*scale

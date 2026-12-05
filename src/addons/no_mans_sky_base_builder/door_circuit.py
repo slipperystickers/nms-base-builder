@@ -1,4 +1,5 @@
 """Build a proximity-controlled power door using ordinary exportable parts and wires."""
+import json
 import math
 from collections import defaultdict
 
@@ -11,7 +12,7 @@ from .utils import blend_utils, mirror_pivot
 
 DOORS = {material + '_GDOOR' + variant
          for material in ('B', 'F', 'S', 'T') for variant in ('', 'B0', 'M0', 'T0')}
-DOORS.update({'C_GDOOR', 'M_GDOOR', 'W_GDOOR'})
+DOORS.update({'BUILDDOOR', 'C_GDOOR', 'M_GDOOR', 'W_GDOOR'})
 SUPPLIES = {'U_BATTERY_S', 'U_BIOGENERATOR', 'U_GENERATOR_S', 'U_SOLAR_S'}
 INVERTER = 'U_TRANSISTOR1'
 SENSOR = 'U_SWITCHPROX'
@@ -124,6 +125,9 @@ class BBE_OT_door_proximity(bpy.types.Operator):
                 or door.get('ObjectID') not in DOORS or (self.owner and self.owner != door.name)):
             self.report({'WARNING'}, 'Select a power door.')
             return {'CANCELLED'}
+        from . import corvette_cables
+        if corvette_cables.prompt(context, 'bbe.add_door_proximity', owner=door.name):
+            return {'FINISHED'}
         from .builder import get_builder
         builder = get_builder()
         context.view_layer.update()
@@ -174,10 +178,10 @@ class BBE_OT_door_proximity(bpy.types.Operator):
                 else:
                     blend_utils.select(inv)
                     result = bpy.ops.bbe.start_cable_connection('INVOKE_DEFAULT', kind=cables.POWER,
-                                                               source_name=inv.name, source_key=FEED)
+                                                               source_name=inv.name, source_key=FEED,
+                                                               excluded_names=json.dumps([door.name, prox.name]))
                     if result == {'CANCELLED'}:
                         raise ValueError('Could not start the electrical cable picker.')
-                    cable_targets.session(context)['excluded_devices'] = {door, prox}
                     self.report({'INFO'}, 'Proximity circuit ready. Click the supply for the highlighted feed wire.')
                     return {'FINISHED'}
         except (ValueError, RuntimeError, KeyError) as error:

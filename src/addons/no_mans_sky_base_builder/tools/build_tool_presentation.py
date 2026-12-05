@@ -104,6 +104,8 @@ class NMS_PT_tools_panel(Panel):
         presets_v2_row = tools_col.row(align = True)
         presets_v2_row.operator("object.nms_group_objects", text = "Group", **icons.ui_icon("OUTLINER_OB_POINTCLOUD") )
         presets_v2_row.operator("object.nms_ungroup_objects", text = "Ungroup",  **icons.ui_icon("OUTLINER_DATA_POINTCLOUD"))
+        from .. import corvette_cables
+        corvette_cables.draw_mode(tools_col, context)
         # Object orientation for corvette parts, mirror can work for non corvette parts too
         #orientation_box = tools_column.box()
         # mirror_col = orientation_box.column(align=True)

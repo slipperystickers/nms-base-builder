@@ -1,3 +1,4 @@
+from .. import curve_assembly
 from .. import curve_links
 from .. import i18n
 import json
@@ -370,6 +371,7 @@ def duplicate_along_curve( bpy_object, curve, number_of_duplicates=10, radius_mu
         add_count = number_of_duplicates - current_count
         add_objects_to_curve(add_count,curve, existing_objs,bpy_object)
 
+    curve_assembly.attach(curve, existing_objs)
     update_curve_children(curve, radius_multiplier, existing_objs)
     return existing_objs
 
@@ -493,7 +495,7 @@ def add_objects_to_curve(number_to_add, curve, existing_objs, bpy_object = None)
             else:
                 new_obj.rotation_euler = (math.pi,0,0)
             new_obj.location = (0,0,0)
-            new_obj.hide_select = True
+            new_obj.hide_select = False
             
             collection_utils.move_object_into_collection(linked_curve_obj_col, new_obj)
             
@@ -522,6 +524,23 @@ def clear_follower_properties(obj):
             del obj[key]
 
 
+def detach_follower(obj, guide, world):
+    """Bake a follower, or its clipboard copy, at its evaluated pose."""
+    clear_follower_properties(obj)
+    for constraint in list(obj.constraints):
+        if ((constraint.type == 'FOLLOW_PATH' and constraint.target == guide)
+                or constraint.name in (Curve.ROTATION_CONSTRAINT, Curve.SCALE_CONSTRAINT)):
+            obj.constraints.remove(constraint)
+    if 'bbe_edge_anchor' in guide:
+        obj.delta_location = (0, 0, 0)
+    if obj.parent and obj.parent.get(curve_assembly.FRAME):
+        obj.parent = None
+        obj.matrix_parent_inverse = Matrix.Identity(4)
+    obj.matrix_world = world
+    obj.hide_select = False
+    obj.lock_location = (False, False, False)
+
+
 def apply_curve_transforms_and_detach(curve):
     """
     Bakes the visual transforms created by the FOLLOW_PATH constraint into actual 
@@ -530,45 +549,16 @@ def apply_curve_transforms_and_detach(curve):
     if not is_bezier_or_nurbs_path(curve):
         raise TypeError("Please provide a valid curve object.")
     
-    detached_count = 0
-    duplicates = []
-    
-    # Force Blender to evaluate the scene tree. 
-    # If we don't do this, 'obj.matrix_world' might return stale data from before 
     bpy.context.view_layer.update()
-    
-    unlinked_curve_obj_col = collection_utils.get_collection(collection_utils.UNLINKED_CURVE_OBJ_COL)
-    
-    for obj in bpy.context.scene.objects:
-        if curve_links.parent_name(obj) == curve.name:
-            
-            
-            clear_follower_properties(obj)
+    duplicates = [obj for obj in bpy.context.scene.objects
+                  if curve_links.parent_name(obj) == curve.name]
+    poses = [obj.matrix_world.copy() for obj in duplicates]
+    destination = collection_utils.get_collection(collection_utils.UNLINKED_CURVE_OBJ_COL)
+    for obj, world in zip(duplicates, poses):
+        detach_follower(obj, curve, world)
+        collection_utils.move_object_into_collection(destination, obj)
 
-            # Capture the exact 3D space matrix dictated by the constraint
-            baked_matrix = obj.matrix_world.copy()
-            
-            constraints_to_remove = [c for c in obj.constraints if c.type == 'FOLLOW_PATH' and c.target == curve]
-            constraints_to_remove += [c for c in obj.constraints if c.name in
-                                      (Curve.ROTATION_CONSTRAINT, Curve.SCALE_CONSTRAINT)]
-            if constraints_to_remove:
-                for c in constraints_to_remove:
-                    obj.constraints.remove(c)
-                    
-            if 'bbe_edge_anchor' in curve:
-                obj.delta_location=(0,0,0)
-            # Re-apply the matrix so the object doesn't physically move when the constraint drops
-            obj.matrix_world = baked_matrix
-            detached_count += 1
-            
-            #obj.data = obj.data.copy()
-            obj.hide_select = False
-            obj.lock_location = (False, False, False)
-            duplicates.append(obj)
-            
-            collection_utils.move_object_into_collection(unlinked_curve_obj_col , obj)
-    
-    
+    curve_assembly.remove_frame(curve)
     curve_props_to_delete = [
         distribution.KEY,
         'bbe_edge_anchor', 'bbe_edge_skip_source',
@@ -593,23 +583,6 @@ def apply_curve_transforms_and_detach(curve):
     curve.hide_select = False
     return curve, duplicates
 
-# make all objects linked ao a curve unselectable
-def lock_all_objects(curve_obj, lock_location = True):
-    for obj in bpy.context.scene.objects:
-        if curve_links.parent_name(obj) == curve_obj.name:
-            obj.hide_select = True
-            #if lock_location:
-                #obj.lock_location = (lock_location, lock_location, lock_location)
-            
-# make all objects linked to a curve selectable
-def unlock_all_objects(curve_obj, lock_location = False):
-    for obj in bpy.context.scene.objects:
-        if curve_links.parent_name(obj) == curve_obj.name:
-            obj.hide_select = False
-            #obj.lock_location = (lock_location, lock_location, lock_location)
-
-# select parent curve of object
-# make its children unselectable and make only curve selectable
 def select_parent_curve(object):
     parent_curve_name = curve_links.parent_name(object)
     if parent_curve_name is None:
@@ -619,15 +592,26 @@ def select_parent_curve(object):
     if parent_curve is not None and not parent_curve[Curve.PROP_PARENT_SELECTED]:
         parent_curve.hide_select = False
         parent_curve[Curve.PROP_PARENT_SELECTED] = True
-        for obj in bpy.context.scene.objects:
-            if curve_links.parent_name(obj) == parent_curve.name:
-                obj.hide_select = True
     return parent_curve
             
 # select all children of curve present
 # make all children linked to curve selectable and make curve unselectable
 def follows_guide(obj, guide):
     return any(c.type == 'FOLLOW_PATH' and c.target == guide for c in obj.constraints)
+
+
+def selected_followers_with_guide(objects):
+    """A selected guide already transports these objects through Follow Path."""
+    guides = {obj.name: obj for obj in objects if obj.type == 'CURVE'}
+    if not guides:
+        return {}
+    followers = {}
+    for obj in objects:
+        name = curve_links.parent_name(obj)
+        guide = guides.get(name)
+        if guide is not None and follows_guide(obj, guide):
+            followers[obj] = guide
+    return followers
 
 
 def select_children_of_curve(curve):
@@ -682,6 +666,7 @@ def delete_curve_and_children(curve):
     
 
 
+    curve_assembly.remove_frame(curve)
     # Delete all linked objects first - in one batch, see removeobjects_from_curve
     doomed = [obj for obj in bpy.data.objects
               if curve_links.parent_name(obj) == curve.name]
@@ -746,6 +731,37 @@ def reset_curve(curve):
         bpy.data.batch_remove(duplciates)
     return curve_obj
 
+def adopt_duplicated_row(guide, original):
+    """Complete the native Shift-D copy, retaining the parts Blender already made."""
+    guide[(curve_links.GUIDE if curve_links.GUIDE in guide else Curve.PROP_CURVE_ID)] = str(uuid.uuid4())
+    # Copies still carry the original name tag, but Blender has already remapped
+    # their Follow Path targets. Support partially selected rows as well.
+    sources = []
+    existing = {}
+    for part_obj in get_follower_objects():
+        if curve_links.parent_name(part_obj) != original.name:
+            continue
+        if follows_guide(part_obj, original):
+            sources.append(part_obj)
+        elif follows_guide(part_obj, guide):
+            existing.setdefault(part_obj.get('curve_factor'), []).append(part_obj)
+    targets = []
+    for source in sources:
+        matches = existing.get(source.get('curve_factor'))
+        if matches:
+            target = matches.pop()
+        else:
+            target = source.copy()
+            for collection in source.users_collection:
+                collection.objects.link(target)
+            for path in target.constraints:
+                if path.type == 'FOLLOW_PATH' and path.target == original:
+                    path.target = guide
+        curve_links.link_follower(target, guide)
+        targets.append(target)
+    curve_assembly.attach(guide, targets)
+
+
 def duplicate_curve(curve_obj):
     
     if curve_obj is None:
@@ -763,11 +779,50 @@ def duplicate_curve(curve_obj):
     return new_curve_obj
     
 
+def set_reflected_poses(guide, targets, poses):
+    """Convert evaluated world poses back into editable Follow Path offsets."""
+    for obj, desired in zip(targets, poses):
+        # Blender supplies a different Follow Path frame at every offset.
+        # Store the reflected pose relative to that frame so the copy stays editable.
+        if Curve.PROP_SOURCE_TRANSFORM in guide:
+            basis = desired.copy()
+            delta = desired.translation - obj.matrix_world.translation
+            basis.translation = obj.matrix_basis.translation + guide.matrix_world.to_3x3().inverted_safe() @ delta
+        else:
+            frame = obj.matrix_world @ obj.matrix_basis.inverted_safe()
+            basis = frame.inverted_safe() @ desired
+        obj.matrix_basis = basis
+        if 'bbe_edge_anchor' in guide:
+            offset = -(basis.to_3x3() @ Vector(guide['bbe_edge_anchor']))
+            obj.delta_location = offset
+            obj.location = basis.translation - offset
+        obj[Curve.PROP_BASE_SCALE] = calculate_base_scale(guide, obj)
+    if targets:
+        first = targets[0]
+        if Curve.PROP_START_ALIGNMENT in guide:
+            guide[Curve.PROP_START_ALIGNMENT] = list(first.rotation_euler.to_quaternion())
+            guide[Curve.PROP_START_SCALE] = list(first[Curve.PROP_SOURCE_SCALE])
+        elif Curve.PROP_SOURCE_TRANSFORM in guide:
+            matrix = Matrix.LocRotScale(Vector(), first.rotation_euler.to_quaternion(), first[Curve.PROP_SOURCE_SCALE])
+            guide[Curve.PROP_SOURCE_TRANSFORM] = [v for row in matrix for v in row]
+
+
 # mirror a curve and objects dupicated along it
 def mirror_curve(build_tool,curve_obj, axis = "Z", center = None, auto_duplicate = False):
     if not is_bezier_or_nurbs_path(curve_obj):
         return None
     
+    # Capture evaluated poses before an in-place reflection changes the path.
+    if center is not None:
+        bpy.context.view_layer.update()
+        sources = sorted(get_all_curve_children(curve_obj), key=lambda obj: obj.get('curve_factor', 0))
+        part_id = None if curve_obj[Curve.PROP_DUP_IS_GROUP] else curve_obj[Curve.PROP_DUP_OBJECT_ID]
+        twin = part.Part.get_mirror_part_id(part_id) if part_id else None
+        has_twin = twin in nice_name_dictionary
+        poses = [mirror_utils.mirror_matrix_world_universal(
+            part_id, obj.matrix_world, axis, center, has_twin
+        ) for obj in sources]
+
     # Duplicate the object and its data block so they don't share identical vertices
     if auto_duplicate:
         new_curve_obj = curve_obj.copy()
@@ -815,7 +870,52 @@ def mirror_curve(build_tool,curve_obj, axis = "Z", center = None, auto_duplicate
                     BUILDER.mirror_part(follower)
     
     # syncing curves will make objects duplicating on them have identical transformations
-    sync_curves(new_curve_obj, curve_obj, True, axis, from_mirror= True)
+    if center is None:
+        sync_curves(new_curve_obj, curve_obj, True, axis, from_mirror=True)
+    else:
+        if 'bbe_edge_anchor' in new_curve_obj:
+            # Convert the source mesh contact point into the mirrored mesh frame.
+            reflection = Matrix.Identity(4)
+            index = 'XYZ'.index(axis)
+            reflection[index][index] = -1
+            relation = reflection @ mirror_utils.mirror_matrix_world_universal(
+                part_id, Matrix.Identity(4), axis, Vector(), has_twin)
+            new_curve_obj['bbe_edge_anchor'] = list(relation.inverted_safe() @ Vector(new_curve_obj['bbe_edge_anchor']))
+        new_curve_obj.bbe_curve['twist'] = -curve_obj.bbe_curve.twist
+        # Copy the actual followers, including each mesh variant, material,
+        # per-object edits and path offset. Rebuilding from the ID can silently
+        # switch proxy quality or replace customized meshes with stock assets.
+        targets = []
+        for source in sources:
+            target = source
+            if auto_duplicate:
+                target = source.copy()
+                for collection in source.users_collection:
+                    collection.objects.link(target)
+                for constraint in target.constraints:
+                    if constraint.type == 'FOLLOW_PATH' and constraint.target == curve_obj:
+                        constraint.target = new_curve_obj
+                curve_links.link_follower(target, new_curve_obj)
+                if has_twin:
+                    BUILDER.mirror_part(target)
+            targets.append(target)
+        if new_curve_obj[Curve.PROP_DUP_IS_GROUP] and targets:
+            # A merged group's mesh and its export cache share the same frame.
+            cache = new_curve_obj[Curve.PROP_GROUP_CHILD_CACHE]
+            origin = new_curve_obj[Curve.PROP_ORIGIN_MATRIX]
+            prototype = Group.deserialise_to_group(BUILDER, cache, Group.str_to_matrix(origin))
+            if prototype is not None:
+                for target in targets:
+                    target.data = prototype.data
+                    target[Group.PROP_CHILD_CACHE] = cache
+                    target[Group.PROP_ORIGIN_MATRIX] = origin
+                    target[Group.PROP_DISPLAY_PIVOT_CACHE] = True
+                    target[Group.PROP_IS_MIRROR] = not target.get(Group.PROP_IS_MIRROR, False)
+                bpy.data.objects.remove(prototype, do_unlink=True)
+        curve_assembly.attach(new_curve_obj, targets)
+        update_curve_children(new_curve_obj, curve_children=targets)
+        bpy.context.view_layer.update()
+        set_reflected_poses(new_curve_obj, targets, poses)
     return new_curve_obj
 
 
@@ -870,6 +970,8 @@ def sync_curves(target_curve, source_curve, do_mirror = False, axis = None, from
         target.rotation_euler = source.rotation_euler.copy()
         target.scale = source.scale.copy()
         target.location = source.location.copy()
+        if target.parent and target.parent.get(curve_assembly.FRAME) and source.parent and source.parent.get(curve_assembly.FRAME):
+            target.matrix_parent_inverse = source.matrix_parent_inverse.copy()
         target[Curve.PROP_BASE_SCALE] = source[Curve.PROP_BASE_SCALE]
         if Curve.PROP_SOURCE_SCALE in source:
             target[Curve.PROP_SOURCE_SCALE] = list(source[Curve.PROP_SOURCE_SCALE])

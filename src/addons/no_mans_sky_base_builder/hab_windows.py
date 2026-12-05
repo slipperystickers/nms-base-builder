@@ -50,7 +50,12 @@ def deck_slots():
 def source_mesh(obj):
     if not obj.data.get(OPEN) and obj.get(SOURCE) != obj.data:
         obj[SOURCE] = obj.data
-    return obj.get(SOURCE, obj.data)
+    from . import hab_proxy_repair
+    source = obj.get(SOURCE, obj.data)
+    repaired = hab_proxy_repair.closed_source(source, obj.get('ObjectID'))
+    if repaired != source:
+        obj[SOURCE] = repaired
+    return repaired
 
 
 def ghost(obj, enabled):

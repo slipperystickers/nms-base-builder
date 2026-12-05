@@ -10,7 +10,8 @@ RACES = (
     ('FOURTH_DEFAULT', 'Traveller'), ('BUI_DEFAULT', 'Autophage'),
     ('ASTRO_ARMOURED', 'Armoured Anomaly'),
 )
-POSES = ('STANDING', 'SEATED')
+POSE_LABELS = {'STANDING': 'Standing', 'SEATED': 'Seated', 'CHAIR': 'Seated in Chair'}
+POSES = tuple(POSE_LABELS)
 RESOURCE = Path(__file__).parent / 'resources'
 
 
@@ -27,8 +28,8 @@ def decode(identifier):
 
 
 def category_entries(favourites=()):
-    return {pose.title(): {
-        asset_id(race, pose): {'name': label + ' — ' + pose.title(),
+    return {POSE_LABELS[pose]: {
+        asset_id(race, pose): {'name': label + ' — ' + POSE_LABELS[pose],
                              'is_fav': asset_id(race, pose) in favourites,
                              'is_reference': True}
         for race, label in RACES} for pose in POSES}
@@ -50,10 +51,15 @@ def detailed_roots():
 def asset_path(race, pose, detailed):
     if race not in dict(RACES) or pose not in POSES:
         raise ValueError('Unknown character reference')
-    roots = detailed_roots() if detailed else [RESOURCE / 'character_references']
+    if detailed and pose == 'CHAIR':
+        roots = [RESOURCE / 'chair_references' / 'detailed']
+    else:
+        roots = detailed_roots() if detailed else [RESOURCE / 'character_references']
     filename = race + '_' + pose + '.blend'
     path = next((root / filename for root in roots if (root / filename).is_file()), None)
     if path is None:
+        if pose == 'CHAIR':
+            raise ValueError(f'The chair reference model {filename} is missing from the BBE installation')
         raise ValueError('Detailed character references need the character pack' if detailed
                          else 'Character reference assets are missing')
     return path
@@ -80,13 +86,22 @@ def relink_texture_images(images=None):
 
 def mesh_for(race, pose, detailed):
     path = asset_path(race, pose, detailed)
+    texture_dir = path.parent / 'textures'
     pack_sha = None
     if detailed:
         from . import hd_library
         pack_sha = hd_library.characters_specification()['content_sha256']
+        if pose == 'CHAIR':
+            # The chair meshes reuse the colour maps from the existing Character Pack.
+            pack = hd_library.characters_root()
+            if pack is None:
+                raise ValueError('Install the Character Pack for full-colour chair references')
+            texture_dir = Path(pack) / 'character_references' / 'textures'
     # Revision 2 carries the native mask-coloured HD materials. Do not reuse
     # an older mesh retained inside a saved .blend after the pack is updated.
-    key = f'{race}:{pose}:{int(detailed)}:2'
+    # Chair revision 3 registers the sitting pose to the cushion for short legs.
+    revision = 3 if pose == 'CHAIR' else 2
+    key = f'{race}:{pose}:{int(detailed)}:{revision}'
     cached = next((mesh for mesh in bpy.data.meshes
                    if mesh.get('bbe_character_asset') == key
                    and (not detailed or mesh.get('bbe_character_pack_sha256') == pack_sha)), None)
@@ -106,7 +121,7 @@ def mesh_for(race, pose, detailed):
                    for node in material.node_tree.nodes if getattr(node, 'image', None)]
     required = {node.image.get('bbe_character_texture') for node in image_nodes
                 if node.image.get('bbe_character_texture')}
-    if any(Path(name).name != name or not (path.parent / 'textures' / name).is_file()
+    if any(Path(name).name != name or not (texture_dir / name).is_file()
            for name in required):
         materials = list(mesh.materials)
         images = {node.image for node in image_nodes}
@@ -130,7 +145,7 @@ def mesh_for(race, pose, detailed):
             node.image = shared
             if image.users == 0:
                 bpy.data.images.remove(image)
-        node.image.filepath = str(path.parent / 'textures' / name)
+        node.image.filepath = str(texture_dir / name)
     mesh['bbe_character_asset'] = key
     if pack_sha:
         mesh['bbe_character_pack_sha256'] = pack_sha
@@ -140,7 +155,7 @@ def mesh_for(race, pose, detailed):
 def resolved_mesh(race, pose, detailed):
     try:
         return mesh_for(race, pose, detailed), detailed, ''
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         if not detailed:
             raise
         return mesh_for(race, pose, False), False, str(exc)
@@ -156,14 +171,15 @@ def add(context, identifier):
     if decoded is None:
         raise ValueError('Unknown character reference')
     race, pose, label = decoded
-    mesh, detailed, warning = resolved_mesh(race, pose, character_pack_available())
+    wants_detail = context.scene.bbe_detailed_proxies if pose == 'CHAIR' else character_pack_available()
+    mesh, detailed, warning = resolved_mesh(race, pose, wants_detail)
     collection = next((item for item in context.scene.collection.children
                        if item.get('bbe_character_collection')), None)
     if collection is None:
         collection = bpy.data.collections.new('Character References')
         collection['bbe_character_collection'] = True
         context.scene.collection.children.link(collection)
-    obj = bpy.data.objects.new(label + ' — ' + pose.title() + ' Reference', mesh)
+    obj = bpy.data.objects.new(label + ' — ' + POSE_LABELS[pose] + ' Reference', mesh)
     collection.objects.link(obj)
     obj.location = context.scene.cursor.location.copy()
     obj[TAG] = True
@@ -182,21 +198,24 @@ def add(context, identifier):
     obj.select_set(True)
     context.view_layer.objects.active = obj
     if detailed and context.area and context.area.type == 'VIEW_3D':
-        context.area.spaces.active.shading.type = 'MATERIAL'
+        shading = context.area.spaces.active.shading
+        if pose != 'CHAIR' or shading.type == 'SOLID':
+            shading.type = 'MATERIAL'
     return obj
 
 
 def sync_scene_quality(scene, detailed):
-    # Character references have a separate HD pack and are not ship proxies.
-    # Switching ship parts to Simple Proxies must not strip their colour.
-    if not detailed:
-        return 0, 0
+    # Chair references follow the same quality setting as the chair preview.
+    # Existing standing and cockpit references retain their pack-based colour.
     switched = missing = 0
     for obj in scene.objects:
         if not obj.get(TAG):
             continue
-        mesh, actual, warning = resolved_mesh(obj['bbe_character_race'],
-                                              obj['bbe_character_pose'], character_pack_available())
+        pose = obj['bbe_character_pose']
+        if not detailed and pose != 'CHAIR':
+            continue
+        wants_detail = detailed if pose == 'CHAIR' else character_pack_available()
+        mesh, actual, warning = resolved_mesh(obj['bbe_character_race'], pose, wants_detail)
         obj.data = mesh
         obj['bbe_character_detailed'] = actual
         obj['bbe_character_asset_warning'] = warning
@@ -220,6 +239,15 @@ def load_post(_):
     # Also replace HD meshes from an older pack revision without moving objects.
     for obj in references:
         race, pose = obj.get('bbe_character_race'), obj.get('bbe_character_pose')
+        if pose == 'CHAIR':
+            try:
+                mesh, actual, warning = resolved_mesh(race, pose, obj.users_scene[0].bbe_detailed_proxies)
+                obj.data = mesh
+                obj['bbe_character_detailed'] = actual
+                obj['bbe_character_asset_warning'] = warning
+            except (ValueError, OSError) as exc:
+                obj['bbe_character_asset_warning'] = str(exc)
+            continue
         wants_hd = bool(pack_sha)
         if not wants_hd and not obj.get('bbe_character_detailed'):
             continue

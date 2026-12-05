@@ -86,6 +86,35 @@ def exercise():
             assert ctx.scene.objects[device_name].select_get()
     finally:
         d.ask = original
+    # A native scene-local delete may leave an unlinked wire datablock behind.
+    # Undo restores the original socket drivers, and redo cleans both ends again.
+    with ctx.temp_override(window=win, area=view, region=region(view)):
+        ctx.scene.bbe_cable_distance_mode = 'COLLISION_SAFE'
+        span = c.connect(None, '', None, '', c.POWER, b, free_start=(0,12,0), free_end=(31,12,0))
+        module('corvette_cables').flush(ctx.scene)
+        end, joint = c.endpoints(span)
+        span_name, end_name, joint_name = span.name, end.name, joint.name
+        assert joint.get('bbe_junction')
+        for obj in ctx.selected_objects:
+            obj.select_set(False)
+        span.select_set(True)
+        ctx.view_layer.objects.active = span
+        bpy.ops.ed.undo_push(message='Before segment deletion')
+        assert bpy.ops.object.delete(use_global=False) == {'FINISHED'}
+        # Timer-issued operators need an explicit undo snapshot. Take it before
+        # deferred orphan cleanup, so redo exercises the native post-delete state.
+        bpy.ops.ed.undo_push(message='Deleted first segment')
+    yield .5
+    assert end_name not in ctx.scene.objects and joint_name in ctx.scene.objects
+    with ctx.temp_override(window=win, area=view, region=region(view)):
+        assert bpy.ops.ed.undo() == {'FINISHED'}
+    yield .5
+    assert tuple(o.name for o in c.endpoints(ctx.scene.objects[span_name])) == (end_name, joint_name)
+    with ctx.temp_override(window=win, area=view, region=region(view)):
+        assert bpy.ops.ed.redo() == {'FINISHED'}
+    yield .5
+    assert span_name not in ctx.scene.objects and end_name not in ctx.scene.objects
+    assert joint_name in ctx.scene.objects
     print('CABLE DELETE DIALOG PASS', bpy.app.version_string, flush=True)
     bpy.ops.wm.quit_blender()
 

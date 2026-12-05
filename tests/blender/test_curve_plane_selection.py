@@ -61,7 +61,7 @@ before=[x.matrix_world.copy() for x in children]
 # This is the same active-object change delivered by a viewport click.
 studio.choose(bpy.context,[drawn]);bpy.context.scene.nms_properties.set_active_obect(drawn)
 assert drawn['parent_selected'] and not studio.child_mode(bpy.context,drawn)
-assert all(x.hide_select for x in children)
+assert all(not x.hide_select for x in children)
 bpy.context.view_layer.update()
 assert all(max(abs(a[i][j]-x.matrix_world[i][j]) for i in range(4) for j in range(4))<1e-5 for a,x in zip(before,children))
 assert bpy.ops.bbe.curve_action(action='LINK')=={'FINISHED'}

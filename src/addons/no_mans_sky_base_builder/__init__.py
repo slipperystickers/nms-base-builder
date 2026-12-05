@@ -192,10 +192,10 @@ class NMSMain(PropertyGroup):
         default=False,
     )
 
-    def deserialise_from_data(self, nms_data, start_new_file = True):
+    def deserialise_from_data(self, nms_data, start_new_file=True, *, keep_cable_mode=False):
         if start_new_file:
             # Start new file
-            self.new_file()
+            self.new_file(keep_cable_mode=keep_cable_mode)
 
         base_props = bpy.context.scene.nms_base_tool
         base_props.deserialise_from_data(nms_data)
@@ -208,6 +208,8 @@ class NMSMain(PropertyGroup):
         and paste data back and forth between the tool.
         """
 
+        from . import corvette_cables
+        corvette_cables.flush(bpy.context.scene)
         # Capture Individual Objects
         objects_data = BUILDER.serialise(get_presets=get_presets, progress=progress,
                                          progress_range=progress_range, for_save=for_save, sources=sources)
@@ -260,7 +262,7 @@ class NMSMain(PropertyGroup):
             source_name = scene.get('bbe_build_source_text')
             source_suffix = scene.get('bbe_build_source_suffix')
             source_error = scene.get('bbe_ship_source_error')
-        self.deserialise_from_data(nms_import_data)
+        self.deserialise_from_data(nms_import_data, keep_cable_mode=parts_only)
         if parts_only:
             scene.nms_base_tool.deserialise_from_data(previous_metadata)
             scene.nms_base_tool.metadata_owner_to_save = previous_owner_save
@@ -411,7 +413,7 @@ class NMSMain(PropertyGroup):
         from . import bubble_preview
         bubble_preview.inspect_loaded_tubes(bpy.context.scene)
 
-    def new_file(self):
+    def new_file(self, *, keep_cable_mode=False):
         """Clear the current build's objects, helpers, collections and metadata."""
         from . import stages, scene_cleanup
         build_timer.clear_build(bpy.context.scene)
@@ -430,6 +432,9 @@ class NMSMain(PropertyGroup):
         base_props = bpy.context.scene.nms_base_tool
         base_props.new_file()
         base_props.string_base_type = 'HomePlanetBase'
+        from . import corvette_cables
+        if not keep_cable_mode:
+            corvette_cables.start_build(bpy.context.scene)
 
         station_reference.clear_reference(bpy.context.scene)
         bpy.context.scene.bbe_stage.collection = None
@@ -1004,6 +1009,8 @@ class NMS_PT_logic_panel(Panel):
         from .save_editor.function_help import corner_help
         enum_row.prop(nms_tool, "line_switch", text = "Cable")
         corner_help(enum_row, 'LOGIC')
+        from . import corvette_cables
+        corvette_cables.draw_mode(col, context)
 
         col.operator_context = 'INVOKE_DEFAULT'
         place = col.operator('bbe.start_cable_connection', text='Place Cables', icon='CURVE_PATH')
@@ -1029,6 +1036,8 @@ class NMS_PT_logic_panel(Panel):
         col.operator('bbe.repair_srt_connections', icon='FILE_REFRESH')
 
         logic_col= box.column(align = True)
+        logic_col.operator_context = 'INVOKE_DEFAULT'
+        logic_col.operator('bbe.circuit_library', icon='NODETREE')
         logic_col.label(text="Logic")
         logic_row_1 = logic_col.row(align = True)
         logic_row_1.operator("object.nms_logic_button")
@@ -1189,6 +1198,7 @@ class RefreshPrefabCatalogue(bpy.types.Operator):
 
 # Operators ---
 # File Operators ---
+from . import circuit_library
 from .build_update import ChooseUpdate, PreviewUpdate
 
 
@@ -1202,7 +1212,7 @@ class NewFile(bpy.types.Operator):
     def execute(self, context):
         scene = context.scene
         nms_tool = scene.nms_main
-        nms_tool.new_file()
+        nms_tool.new_file(keep_cable_mode=True)
         return {"FINISHED"}
 
     def invoke(self, context, event):
@@ -1824,6 +1834,9 @@ class Connect(bpy.types.Operator):
         if not all(sockets):
             self.report({'WARNING'}, 'Each selected object needs a compatible ' + cable_connections.LABELS[kind] + ' socket.')
             return {'CANCELLED'}
+        from . import corvette_cables
+        if corvette_cables.prompt(context, 'object.nms_connect', routing=self.routing):
+            return {'FINISHED'}
         if kind == cable_connections.POWER:
             result = bpy.ops.bbe.start_cable_connection('INVOKE_DEFAULT', kind=kind, group_power=True,
                                                        chain=self.routing == 'CHAIN')
@@ -1872,7 +1885,9 @@ class Divide(bpy.types.Operator):
         i18n.localized_layout(self.layout).row(align=True).prop(self, "layout_mode", expand=True)
 
     def execute(self, context):
-        from . import cable_connections
+        from . import cable_connections, corvette_cables
+        if corvette_cables.prompt(context, 'object.nms_divide', layout_mode=self.layout_mode, starts=self.starts):
+            return {'FINISHED'}
         obj = context.active_object
         kind = obj['ObjectID']
         try:
@@ -2229,16 +2244,25 @@ class UngroupObjects(bpy.types.Operator):
     bl_options = {"UNDO"}
 
     def execute(self, context):
-        restored_obejcts_collection = shapes.ungroup_shapes(context)
-        selected_objects = list(context.selected_objects)
-        for item in selected_objects:
-            if "GroupID" in item:
-                restored_obejcts = group.Group.ungroup_objects(BUILDER,item)
-                if restored_obejcts is not None:
-                    restored_obejcts_collection += restored_obejcts
-        if len(restored_obejcts_collection) > 0:
-            self.report({'INFO'}, f"ungrouped into {len(restored_obejcts_collection)} objects")
-            blend_utils.select(restored_obejcts_collection)
+        from . import curve_tools, curve_studio
+        restored = shapes.ungroup_shapes(context)
+        selected = list(context.selected_objects)
+        guides = {guide for obj in selected
+                  if (guide := curve_tools.selected_guide(obj, context.scene, context.view_layer))
+                  and (guide.get("bbe_has_linked_objects") or guide.get("has_linked_objects"))}
+        groups = [obj for obj in selected if "GroupID" in obj]
+        detached = []
+        for guide in guides:
+            _, pieces = curve.apply_curve_transforms_and_detach(guide)
+            detached.extend(pieces)
+        restored.extend(detached)
+        for item in groups:
+            if item not in detached:
+                restored.extend(group.Group.ungroup_objects(BUILDER, item) or [])
+        if restored:
+            blend_utils.select(restored)
+            curve_studio.restore_if_left(context.scene)
+            self.report({'INFO'}, f"Ungrouped into {len(restored)} objects")
         return {"FINISHED"}
 
 class WorkspaceSettings(bpy.types.Operator):
@@ -2257,6 +2281,8 @@ class WorkspaceSettings(bpy.types.Operator):
     def draw(self, context):
         prefs = context.preferences.addons[ADDON_ID].preferences
         layout = i18n.localized_layout(self.layout)
+        from . import corvette_cables
+        corvette_cables.draw_mode(layout, context)
         layout.prop(prefs,'bbe_workspace_tab',expand=True)
         layout.separator()
         if prefs.bbe_workspace_tab != 'DISPLAY':
@@ -2293,6 +2319,8 @@ class WorkspaceSettings(bpy.types.Operator):
 
 
 
+from . import curve_assembly
+
 # Track objects
 known_curve_names = set()
 last_active = None
@@ -2303,11 +2331,14 @@ def reset_curve_tracking():
     """Reseed Python-only caches from restored IDs without editing the scene."""
     global known_curve_names, last_active
     last_active = None
+    curve_assembly.reset_tracking()
     scene = getattr(bpy.context, 'scene', None)
     known_curve_names = {
         obj.name for obj in scene.objects
         if obj.type == 'CURVE' and curve_links.guide_id(obj)
     } if scene is not None else set()
+    if known_curve_names and getattr(bpy.context, 'view_layer', None):
+        curve_assembly.track_translation(bpy.context)
 
 # To reset toggle button of save editor and initialize curve registry
 @persistent
@@ -2359,6 +2390,7 @@ def udpates_handler(scene, depsgraph):
 
     # Collect curves that have recieved updates by user
     updated_curve_names = set()
+    follower_changed = False
     native_bubble_changed = False
     for update in depsgraph.updates:
         if isinstance(update.id, bpy.types.Object):
@@ -2376,6 +2408,7 @@ def udpates_handler(scene, depsgraph):
             if orig_obj.type == 'CURVE' and curve_links.guide_id(orig_obj):
                 updated_curve_names.add(orig_obj.name)
             elif parent_curve_name := curve_links.parent_name(orig_obj):
+                follower_changed = True
                 parent_curve = scene.objects.get(parent_curve_name,None)
                 if parent_curve is not None and not parent_curve.get(curve.Curve.PROP_PARENT_SELECTED,True):
                     #store base scale of object
@@ -2399,7 +2432,7 @@ def udpates_handler(scene, depsgraph):
                 for curve_name in known_curve_names:
                     matching_curve = bpy.context.scene.objects.get(curve_name,None)
                     if matching_curve is not None and curve_links.guide_id(matching_curve) == new_uuid and matching_curve.name != new_curve.name:
-                        curve.sync_curves(new_curve, matching_curve)
+                        curve.adopt_duplicated_row(new_curve, matching_curve)
                         break
             except ReferenceError as error:
                 print("Reference error :", error)
@@ -2448,6 +2481,10 @@ def udpates_handler(scene, depsgraph):
             curves_to_update, children_by_curve=curve.get_curve_children_map()
         )
 
+    if (known_curve_names and view_layer and scene == bpy.context.scene and bpy.context.mode == 'OBJECT'
+            and (follower_changed or depsgraph.id_type_updated('SCENE'))):
+        curve_assembly.track_translation(bpy.context)
+
     if native_bubble_changed:
         from . import bubble_preview
         bubble_preview.request_refresh(scene)
@@ -2468,6 +2505,7 @@ def udpates_handler(scene, depsgraph):
             obj for obj in curve.get_follower_objects()
             if curve_links.parent_name(obj) in dead_curve_names
         ]
+        orphans.extend(obj for obj in scene.objects if obj.get(curve_assembly.FRAME) and obj.parent is None)
         if orphans:
             bpy.data.batch_remove(orphans)
 
@@ -2511,7 +2549,7 @@ classes = (
     VisitPrefabDiscord,
     VisitGitHubRepo,
     OpenPresetFolder,
-    NewFile, ChooseUpdate, PreviewUpdate,
+    NewFile, ChooseUpdate, PreviewUpdate, *circuit_library.CLASSES,
     SaveData,
     LoadData,
     ImportBuildFile,
@@ -2659,11 +2697,15 @@ def register_core():
     pilot_reference.register()
     from . import character_references
     character_references.register()
+    from . import chair_reference
+    chair_reference.register()
     from . import wire_selection
     wire_selection.register()
     from . import cable_delete
     cable_delete.register()
     from . import cable_targets
+    from . import corvette_cables
+    corvette_cables.register()
     cable_targets.register()
     from . import curve_tools
     curve_tools.register()
@@ -2716,6 +2758,7 @@ def unregister():
         bpy.app.timers.unregister(_refresh_prefab_catalogue_deferred)
     if schedule_prefab_catalogue in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(schedule_prefab_catalogue)
+    circuit_library.clear_art()
     community_prefabs.unregister()
     del bpy.types.WindowManager.bbe_prefabs
     del bpy.types.WindowManager.bbe_prefab_index
@@ -2747,6 +2790,8 @@ def unregister():
     from . import decal_controls
     from . import pilot_reference
     pilot_reference.unregister()
+    from . import chair_reference
+    chair_reference.unregister()
     from . import character_references
     character_references.unregister()
     decal_controls.unregister()
@@ -2762,6 +2807,8 @@ def unregister():
     shape_studio.unregister()
     curve_tools.unregister()
     cable_targets.unregister()
+    from . import corvette_cables
+    corvette_cables.unregister()
     bubble_preview.unregister()
     from . import snap_markers
     snap_markers.unregister()

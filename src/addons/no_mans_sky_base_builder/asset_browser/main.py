@@ -569,6 +569,13 @@ Right click on a tab to pin it to the left of the tab bar.""",
         import bpy
         from .. import builder_v2
 
+        from .. import cable_connections
+        if item_id in cable_connections.KINDS:
+            from ..tools.asset_browser_operators import placement_view
+            with placement_view(bpy.context):
+                bpy.ops.bbe.start_cable_connection('INVOKE_DEFAULT', kind=item_id)
+            return
+
         path = os.path.join(FILE_DIR, "..", "..").replace("\\", "/")
         if path not in sys.path:
             sys.path.insert(0, path)

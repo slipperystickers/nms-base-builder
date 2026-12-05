@@ -103,7 +103,12 @@ class BBE_PG_shape(bpy.types.PropertyGroup):
     bend: FloatProperty(name='Bend',subtype='ANGLE',min=-2.96706,max=2.96706)
     pinch: FloatProperty(name='Pinch',min=-1,max=.90,description='Narrow the middle; negative values widen it')
     piece_axes: EnumProperty(items=[('offset','Move','Local piece offset'),('turn','Rotate','Local piece rotation')])
-    studio_tab: EnumProperty(items=[('SHAPE','Shape','Dimensions and layout'),('DEFORM','Deform','Bend, twist and pinch'),('PARTS','Pieces','Part size and local transform'),('LAYOUT','Layout','Piece count, surface and fit'),('HOME','Home','Shape Studio overview')],default='HOME')
+    studio_tab: EnumProperty(items=[('SHAPE','Shape','Dimensions and layout'),('DEFORM','Deform','Bend, twist and pinch'),('PARTS','Pieces','Part size and local transform'),('LAYOUT','Layout','Piece count, surface and fit'),('HOME','Home','Shape Studio overview'),('SCULPT','Sculpt','Brush the shell surface')],default='HOME')
+    sculpt_brush: EnumProperty(items=[(k,k.title(),'') for k in ('GRAB','PINCH','EXPAND','SHRINK','SMOOTH','DETAIL')],default='GRAB')
+    sculpt_radius: FloatProperty(name='Radius',min=.05,soft_max=100,default=3,subtype='DISTANCE')
+    sculpt_strength: FloatProperty(name='Strength',min=.01,max=1,default=.5,subtype='FACTOR')
+    sculpt_count: IntProperty(name='Target pieces',description='Approximate number of evenly distributed tiles in the next preview',min=32,max=4096,default=320)
+    sculpt_detail: EnumProperty(items=[('MORE','More pieces','Split painted pieces'),('FEWER','Fewer pieces','Combine neighbouring painted pieces')])
     parent_size: FloatProperty(name='Scale shape',min=.001,soft_max=5,
         get=lambda s: s.id_data.scale.y if isinstance(s.id_data,bpy.types.Object) else 1.,
         set=lambda s,v: setattr(s.id_data,'scale',(v,v,v)) if isinstance(s.id_data,bpy.types.Object) else None)
@@ -515,7 +520,9 @@ def copy_settings(source,target):
 
 
 def shape_parts(root):
-    return sorted((c for c in root.children if INDEX in c),key=lambda c:c[INDEX])
+    # Native Delete can retain an unlinked datablock for undo. It is no longer
+    # a generated piece in the live shape and must not be reused by a rebuild.
+    return sorted((c for c in root.children if INDEX in c and c.users_collection),key=lambda c:c[INDEX])
 
 
 # A representative piece lets a direct click on the controller be recognized
@@ -530,7 +537,14 @@ def select_clicked_shape():
     root=selected_root(context)
     if not root or native_pieces(context,root):return
     active=context.active_object
-    if active!=root and INDEX not in active and not active.get(HELPER):return
+    # A click on a piece is an individual selection on every editor page.
+    if active!=root:
+        if active.get(HELPER):
+            piece=active.parent
+            while piece and piece!=root and INDEX not in piece:piece=piece.parent
+            if piece and INDEX in piece:choose(context,[piece])
+        return
+    if _group_probe == (root.session_uid,None):return
     parts=shape_parts(root)
     _group_probe=(root.session_uid,next((p for p in parts if p.visible_get()),None))
     # The explicit Pieces selection remains available for individual edits.
@@ -553,7 +567,7 @@ def shape_selection_changed(*_):
             try:
                 if probe is None or probe.select_get():return
             except (ReferenceError,RuntimeError):pass
-    elif INDEX not in active and not active.get(HELPER):return
+    elif not active.get(HELPER):return
     if not bpy.app.timers.is_registered(select_clicked_shape):
         bpy.app.timers.register(select_clicked_shape,first_interval=0)
 
@@ -565,6 +579,10 @@ def ungroup_shapes(context):
         if active:roots.add(active)
     restored=[]
     for root in roots:
+        from . import shape_surface
+        if root.get(shape_surface.DRAFT):shape_surface.cancel(root)
+        sculpt_mesh=shape_surface.control(root)
+        if sculpt_mesh:shape_surface.erase([sculpt_mesh])
         pieces=shape_parts(root)
         for obj in tuple(root.children):
             world=obj.matrix_world.copy()
@@ -691,6 +709,8 @@ def build(context,*,new=False,owner=None,refine=False,reflow=False,progress=None
         if prior and root.name=='Shapes | '+prior:
             root.name='Shapes | '+shape_layout.LABELS[kind]
         if created_root or refine:root['bbe_shape_refined']=True
+        if hasattr(surface,'pending_layout'):
+            root['bbe_shape_mesh_tiles']=surface.pending_layout
         if surface.fill_scale is None:
             if 'bbe_shape_fill_scale' in root:del root['bbe_shape_fill_scale']
         else:root['bbe_shape_fill_scale']=surface.fill_scale

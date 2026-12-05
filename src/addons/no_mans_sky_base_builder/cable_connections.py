@@ -35,6 +35,7 @@ LOGIC_ROLES = {
     'U_TRANSISTOR1': TRANSISTOR_ROLES, 'U_TRANSISTOR2': TRANSISTOR_ROLES,
     'BYTEBEATSWITCH': {POWER_IN: 'IN', 'POWER_C': 'OUT', 'BYTEBEAT_A': 'TRIGGER'},
 }
+PORTAL_SOCKET = Vector((0, 1.593752, -.889160))
 SRT_IDS = frozenset(('U_MINIPORTAL', 'U_MINIPORTAL_CV'))
 COLORS = {POWER: (0.15, 0.40, 1.0, 1.0), TELEPORT: (0.08, 1.0, 0.85, 1.0), BYTEBEAT: (1.0, .04, .3, 1.0), SUPPLY: (1.0, .58, .08, 1.0)}
 COLLECTIONS = {POWER: 'Electrical Connections', TELEPORT: 'Teleport Connections',
@@ -83,7 +84,7 @@ def local_sockets(obj, kind):
         return {'BYTEBEAT_A': point}
     if pid in SRT_IDS:
         if kind == TELEPORT:
-            points = {'PORTAL_A': Vector((0, 1.593752, -.889160))}
+            points = {'PORTAL_A': PORTAL_SOCKET.copy()}
         elif kind == POWER and pid == 'U_MINIPORTAL':
             points = {'POWER_A': Vector((0, .606372, -1.495064))}
         else:
@@ -101,6 +102,55 @@ def local_sockets(obj, kind):
 
 def sockets(obj, kind):
     return {key: obj.matrix_world @ point for key, point in local_sockets(obj, kind).items()}
+
+
+def placement_kind(target):
+    if target is None:
+        return None
+    kind = target.get('ObjectID')
+    if kind in KINDS:
+        return kind
+    if target.get('rig_item') and (target.get('bbe_cable_kind') or target.get('SnapID') == 'POWER_CONTROL'):
+        return target.get('bbe_cable_kind', POWER)
+    return None
+
+
+def loose_span(end, kind):
+    if end is None or not free_control(end):
+        return None
+    users = bpy.data.user_map(subset={end}, value_types={'OBJECT'}).get(end, ())
+    spans = [obj for obj in users if obj.get('ObjectID') in KINDS and end in endpoints(obj)]
+    if len(spans) == 1 and spans[0].get('ObjectID') == kind:
+        return spans[0]
+    return None
+
+
+def snap_new_device(device, target, kind):
+    """Mount a fresh device on a loose terminal without stealing an existing connection."""
+    points = local_sockets(device, kind)
+    if not points:
+        return False
+    wire = target if target.get('ObjectID') == kind else None
+    candidates = reversed(endpoints(wire)) if wire is not None else (target,)
+    for end in candidates:
+        span = loose_span(end, kind)
+        if span is None or (wire is not None and span != wire):
+            continue
+        pair = endpoints(span)
+        other = pair[0] if pair[1] == end else pair[1]
+        if other is None:
+            continue
+        location = end.matrix_world.translation
+        toward = other.matrix_world.translation - location
+        pose = device.matrix_world.copy()
+        basis = pose.to_3x3()
+        key = min(points, key=lambda k: ((basis @ points[k] - toward).length_squared, k))
+        pose.translation = location - basis @ points[key]
+        device.matrix_world = pose
+        bind(end, device, key, kind)
+        bpy.context.view_layer.update()
+        return True
+    return False
 
 
 def attached_device(control):
@@ -225,6 +275,8 @@ def subdivide(cable, fractions, builder):
             if kind == BYTEBEAT and part != original:
                 set_bytebeat_width(part.object, bytebeat_width(cable))
             part.build_rig(left, right)
+            if kind == SUPPLY and part != original:
+                part.object.bbe_supply_roll = cable.bbe_supply_roll
         bpy.context.view_layer.update()
         return points
     except Exception:
@@ -437,28 +489,16 @@ def socket_identity(control):
 
 def disconnect_selected(context, kind):
     selected = set(context.selected_objects)
-    remove = []
-    ends = set()
-    keep = set()
+    remove = set()
     for cable in context.scene.objects:
-        if cable.get('ObjectID') not in (*KINDS, 'U_PIPELINE'):
+        if cable.get('ObjectID') != kind:
             continue
         pair = endpoints(cable)
-        if (cable.get('ObjectID') == kind and all(pair) and
-                all(end in selected or control_owner(end) in selected for end in pair)):
-            remove.append(cable)
-            ends.update(pair)
-        else:
-            keep.update(end for end in pair if end is not None)
-    if not remove:
-        return 0
-    # Older rigs can drive an endpoint from another endpoint. Keep that source too.
-    keep.update(control_owner(end) for end in tuple(keep))
-    for cable in remove:
-        bpy.data.objects.remove(cable, do_unlink=True)
-    for end in ends - keep - selected:
-        if end.get('rig_item') and not end.get('bbe_junction') and end.users <= len(end.users_collection):
-            bpy.data.objects.remove(end, do_unlink=True)
+        if all(pair) and all(end in selected or control_owner(end) in selected for end in pair):
+            remove.add(cable)
+    if remove:
+        from .cable_delete import DeletePlan
+        DeletePlan(context.scene, remove).apply(context, False, global_delete=False)
     return len(remove)
 
 
@@ -476,8 +516,11 @@ def existing_connection(a, akey, b, bkey, kind):
     return None
 
 
-def connect(a, akey, b, bkey, kind, builder, *, free_start=None, free_end=None, check_existing=True):
-    if a is not None and a == b:
+def connect(a, akey, b, bkey, kind, builder, *, free_start=None, free_end=None, check_existing=True, allow_feedback=False):
+    feedback = (allow_feedback and kind == POWER and a is not None
+                and a.get('ObjectID') in ('U_TRANSISTOR1', 'U_TRANSISTOR2')
+                and {akey, bkey} == {POWER_OUT, POWER_TRIGGER})
+    if a is not None and a == b and not feedback:
         raise ValueError('Choose a connector on a different object.')
     ends = []
     for obj, key, free_position in ((a, akey, free_start), (b, bkey, free_end)):

@@ -220,7 +220,7 @@ def activate_parent(obj):
     children=curve.get_all_curve_children(obj) or []
     for child in children:
         curve.calculate_base_scale(obj,child)
-        child.select_set(False);child.hide_select=True
+        child.hide_select=False
     obj['parent_selected']=True
 
 def select_parent(context,obj):
@@ -300,6 +300,19 @@ def apply_transform(context,kind,value,axis='Z'):
     each=context.scene.tool_settings.transform_pivot_point=='INDIVIDUAL_ORIGINS'
     center=sum((w.translation for w in worlds),Vector())/len(worlds)
     active=context.active_object.matrix_world.to_quaternion().to_matrix()
+    if kind == 'MOVE':
+        guide = objects[0].parent.parent if objects[0].parent and objects[0].parent.get('bbe_curve_transform_frame') else None
+        if (guide and len(objects) == guide.get('objects_count')
+                and all(o.parent == objects[0].parent for o in objects)):
+            offsets = [(world.to_quaternion() @ Vector(value) if each else active @ Vector(value))
+                       if local else Vector(value) for world in worlds]
+            if all((step - offsets[0]).length_squared < 1e-12 for step in offsets):
+                moved = guide.matrix_world.copy()
+                moved.translation += offsets[0]
+                guide.matrix_world = moved
+                context.view_layer.update()
+                return {'FINISHED'}
+    positions = []
     for obj,world,frame in zip(objects,worlds,frames):
         orientation=(world.to_quaternion().to_matrix() if each else active) if local else Matrix.Identity(3)
         if kind=='MOVE':
@@ -310,7 +323,19 @@ def apply_transform(context,kind,value,axis='Z'):
             pivot=world.translation if each else center
             desired=Matrix.Translation(pivot)@linear@Matrix.Translation(-pivot)@world
         obj.matrix_basis=frame.inverted_safe()@desired
+        positions.append(desired.translation.copy())
     context.view_layer.update()
+    if kind != 'MOVE':
+        # Path evaluation can introduce a small positional error when Blender
+        # decomposes the new basis. Keep the chosen rotation/scale pivot exact.
+        corrected = False
+        for obj, frame, position in zip(objects, frames, positions):
+            error = position - obj.matrix_world.translation
+            if error.length_squared > 1e-10:
+                obj.location += frame.to_3x3().inverted_safe() @ error
+                corrected = True
+        if corrected:
+            context.view_layer.update()
     for obj in objects:
         parent=context.scene.objects.get(curve_links.parent_name(obj))
         if parent:curve.calculate_base_scale(parent,obj)
@@ -326,11 +351,13 @@ class BBE_OT_studio_drag(bpy.types.Operator):
         if not child_mode(context,self.obj):return {'CANCELLED'}
         self.kind=self.obj.get('bbe_studio_tool','MOVE')
         self.records=[(o,o.matrix_basis.copy()) for o in context.selected_objects if curve_links.parent_name(o)==self.obj.name]
+        self.guide_world = self.obj.matrix_world.copy()
         self.start=press_position(context,event).mouse_region_x
         context.window_manager.modal_handler_add(self)
         context.area.header_text_set(self.kind.title()+' '+self.axis+' | Drag left/right | Shift: fine | Esc: cancel')
         return {'RUNNING_MODAL'}
     def restore(self,context):
+        self.obj.matrix_world = self.guide_world
         for obj,matrix in self.records:obj.matrix_basis=matrix
         context.view_layer.update()
         for obj,_ in self.records:curve.calculate_base_scale(self.obj,obj)

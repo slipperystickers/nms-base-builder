@@ -105,4 +105,64 @@ for clean in (False, True):
             assert (end.matrix_world.translation-before).length < .0001
             assert cables.attached_device(opposite) == other
             assert cables.endpoints(wire) == (end,opposite)
+# Stretch a free wire in Corvette mode, then delete spans without selecting the
+# controls. Native Delete (including operator search) bypasses the BBE operator.
+route = module('corvette_cables')
+selection = module('wire_selection')
+for kind in cables.EDITABLE_LINES:
+    scene = ctx.scene
+    scene.nms_main.new_file()
+    scene.bbe_cable_distance_mode = 'COLLISION_SAFE'
+    first = cables.connect(None, '', None, '', kind, builder, free_start=(0,0,0), free_end=(3,0,0))
+    start, tip = cables.endpoints(first)
+    tip.location.x = 31
+    ctx.view_layer.update()
+    route.flush(scene)
+    spans = sorted((o for o in scene.objects if o.get('ObjectID') == kind),
+                   key=lambda o: cables.endpoints(o)[0].matrix_world.translation.x)
+    assert len(spans) == 4
+    ends = [cables.endpoints(o)[0] for o in spans] + [tip]
+    branch = cables.connect(ends[2], 'ENDPOINT', None, '', kind, builder, free_end=(19,3,0))
+    loose = cables.junction(builder, kind, tip.location)
+    loose_name, branch_name = loose.name, branch.name
+    names = [end.name for end in ends]
+    ctx.view_layer.update()
+    selection.refresh_selection()
+
+    def native_delete(*objects):
+        select(*objects)
+        assert bpy.ops.object.delete(use_global=False) == {'FINISHED'}
+        ctx.view_layer.update()
+        selection.refresh_selection()
+        selection.clean_deleted_ends()  # Run the callback in background Blender.
+
+    native_delete(spans[0])
+    assert names[0] not in scene.objects and all(n in scene.objects for n in names[1:])
+    native_delete(*spans[1:])
+    assert all(n not in scene.objects for n in (names[1], names[3], names[4]))
+    assert all(n in scene.objects for n in (names[2], branch_name, loose_name))
+
+    # Disconnect accepts selected junctions and should remove their final ends.
+    branch_end = cables.endpoints(branch)[1]
+    branch_end_name = branch_end.name
+    select(ends[2], branch_end)
+    assert cables.disconnect_selected(ctx, kind) == 1
+    assert all(n not in scene.objects for n in (names[2], branch_name, branch_end_name))
+    assert loose_name in scene.objects
+
+# Delete the segments individually via the same BBE operator as the viewport.
+scene.nms_main.new_file()
+scene.bbe_cable_distance_mode = 'COLLISION_SAFE'
+wire = cables.connect(None, '', None, '', cables.POWER, builder, free_start=(0,0,0), free_end=(31,0,0))
+route.flush(scene)
+spans = sorted((o for o in scene.objects if o.get('ObjectID') == cables.POWER),
+               key=lambda o: cables.endpoints(o)[0].matrix_world.translation.x)
+assert len(spans) == 4
+view = next(area for area in ctx.screen.areas if area.type == 'VIEW_3D')
+with ctx.temp_override(area=view):
+    for index, wire in enumerate(spans):
+        select(wire)
+        assert bpy.ops.bbe.delete_with_cables() == {'FINISHED'}
+        count = sum(bool(deletion.is_point(obj)) for obj in scene.objects)
+        assert count == (4-index if index < 3 else 0), (index, count)
 print('CONNECTED CABLE DELETE PASS', flush=True)

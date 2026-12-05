@@ -42,32 +42,33 @@ def run():
             browser=bpy.context.scene.nms_asset_browser
             browser.initialise_asset_browser()
             browser.asset_browser_caterogies='Character References'
-            browser.asset_browser_sub_caterogies='All'
+            browser.asset_browser_sub_caterogies='Seated in Chair'
             bpy.ops.object.nms_launch_asset_browser_window(target_width=1200,target_height=900)
         elif step==1:
             if not grid._sessions:return .5
             state['grid']=next(iter(grid._sessions.values()))
-            if len(state['grid']._tiles)!=14:return .5
+            if len(state['grid']._tiles)!=len(c.RACES):return .5
             session=state['grid']
             with bpy.context.temp_override(window=session._window,area=session._area):
                 bpy.ops.screen.screenshot(filepath=str(QA/'character-reference-assets-ui.png'))
-            click_tile(c.asset_id('ASTRO_ARMOURED','STANDING'))
+            click_tile(c.asset_id('ASTRO_ARMOURED','CHAIR'))
         elif step==2:
             references=[o for o in bpy.context.scene.objects if o.get(c.TAG)]
-            assert len(references)==1 and references[0]['bbe_character_pose']=='STANDING'
+            assert len(references)==1 and references[0]['bbe_character_pose']=='CHAIR'
             bpy.context.scene.cursor.location=(2.5,0,0)
-            click_tile(c.asset_id('GEK_DEFAULT','SEATED'))
+            click_tile(c.asset_id('GEK_DEFAULT','CHAIR'))
         elif step==3:
             references=[o for o in bpy.context.scene.objects if o.get(c.TAG)]
-            assert len(references)==2 and any(o['bbe_character_pose']=='SEATED' for o in references)
+            assert {o['bbe_character_race'] for o in references}=={'GEK_DEFAULT','ASTRO_ARMOURED'}
+            assert all(o['bbe_character_pose']=='CHAIR' and not o['bbe_character_detailed'] for o in references)
             for obj in references:
                 assert not obj.hide_select and not any(obj.lock_location)
             with main_context():
                 space=bpy.context.space_data
                 space.show_region_ui=False
-                space.region_3d.view_location=(1.25,0,1)
-                space.region_3d.view_distance=5.5
-                space.region_3d.view_rotation=Vector((3.6,6,2.2)).to_track_quat('Z','Y')
+                space.region_3d.view_location=(1.55,0,.85)
+                space.region_3d.view_distance=4.9
+                space.region_3d.view_rotation=Vector((2.7,-5,1.4)).to_track_quat('Z','Y')
                 space.shading.type='SOLID';space.shading.color_type='MATERIAL'
                 for obj in references:obj.select_set(True)
                 bpy.context.view_layer.objects.active=references[0]
@@ -79,7 +80,7 @@ def run():
                 assert bpy.ops.object.nms_switch_proxies_to_high()=={'FINISHED'}
                 next(a for a in state['main'].screen.areas if a.type=='VIEW_3D').spaces.active.shading.type='MATERIAL'
             state['step']+=1
-            return 6
+            return 15
         elif step==5:
             references=[o for o in bpy.context.scene.objects if o.get(c.TAG)]
             assert all(o['bbe_character_detailed'] and o.matrix_world==state['matrices'][o.name] for o in references)

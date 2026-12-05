@@ -201,6 +201,8 @@ class Properties(bpy.types.PropertyGroup):
             if obj==curve_obj and obj.get('bbe_easy_curve') and not obj.get('parent_selected',True):
                 from ..curve_studio import activate_parent
                 activate_parent(obj)
+            if obj != curve_obj and curve.follows_guide(obj, curve_obj):
+                curve_obj["parent_selected"] = False
             self.show_curve_edit_options(curve_obj)
         elif "ObjectID" in obj:
             self.hide_curve_edit_options()

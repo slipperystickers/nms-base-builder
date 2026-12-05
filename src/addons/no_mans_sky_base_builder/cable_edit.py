@@ -87,6 +87,93 @@ def candidate(ctx, *, fresh=False):
     _cache[stamp] = closest
     return closest
 
+POWER_SOURCES = (
+    ('U_SOLAR_S', 'Solar Panel', 'Connect this wire to a solar panel'),
+    ('U_BATTERY_S', 'Battery', 'Connect this wire to a battery'),
+    ('U_BIOGENERATOR', 'Biofuel Reactor', 'Connect this wire to a fuel-powered generator'),
+    ('U_GENERATOR_S', 'Electromagnetic Generator', 'Connect this wire to a hotspot generator'),
+    ('CUBOID_BATTERY', 'Battery in a Glass Cuboid Room', 'Snap a battery inside the room and connect the wire to the battery'),
+)
+
+
+class BBE_OT_add_power_source(bpy.types.Operator):
+    bl_idname = 'bbe.add_power_source'
+    bl_label = 'Add power source'
+    bl_description = 'Choose a power source to connect to this loose electrical endpoint'
+    bl_options = {'UNDO'}
+    owner: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    source_type: bpy.props.EnumProperty(items=POWER_SOURCES, options={'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, context):
+        end = context.active_object
+        return (context.mode == 'OBJECT' and end is not None and end.select_get()
+                and end.get('rig_item') and cables.placement_kind(end) == cables.POWER)
+
+    def invoke(self, context, event):
+        self.owner = self.owner or context.active_object.name
+        # Gizmos invoke on press. The same click's release could pick the first row.
+        if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
+            context.window_manager.modal_handler_add(self)
+            return {'RUNNING_MODAL'}
+        return self.open_menu(context)
+
+    def modal(self, context, event):
+        if event.type in {'ESC', 'RIGHTMOUSE', 'WINDOW_DEACTIVATE'}:
+            return {'CANCELLED'}
+        if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+            return self.open_menu(context)
+        return {'RUNNING_MODAL'}
+
+    def open_menu(self, context):
+        owner = self.owner
+
+        def draw(menu, ctx):
+            menu.layout.operator_context = 'EXEC_DEFAULT'
+            for pid, label, _ in POWER_SOURCES:
+                op = menu.layout.operator('bbe.add_power_source', text=label)
+                op.owner, op.source_type = owner, pid
+        context.window_manager.popup_menu(draw, title=self.bl_label)
+        return {'FINISHED'}
+
+    def execute(self, context):
+        from . import base_snapping, builder_v2
+        from .utils import blend_utils
+        end = context.active_object
+        if (end is None or not end.select_get() or not end.get('rig_item')
+                or len(context.selected_objects) != 1 or (self.owner and end.name != self.owner)
+                or cables.loose_span(end, cables.POWER) is None):
+            self.report({'WARNING'}, 'Select the loose end of one electrical wire.')
+            return {'CANCELLED'}
+
+        in_room = self.source_type == 'CUBOID_BATTERY'
+        created = []
+        try:
+            device = builder_v2.add_part('U_BATTERY_S' if in_room else self.source_type).object
+            created.append(device)
+            if in_room:
+                room = builder_v2.add_part('CUBEGLASS').object
+                created.append(room)
+                context.view_layer.update()
+                if not base_snapping.apply(device, room, base_snapping.choose(device, room)):
+                    raise ValueError('The glass cuboid room has no compatible battery socket.')
+                context.view_layer.update()
+                offset = room.matrix_world.translation - device.matrix_world.translation
+            context.view_layer.update()
+            if not cables.snap_new_device(device, end, cables.POWER):
+                raise ValueError('The electrical endpoint could not be connected.')
+            if in_room:
+                room.location = device.matrix_world.translation + offset
+                context.view_layer.update()
+        except (ValueError, RuntimeError, KeyError) as error:
+            bpy.data.batch_remove(created)
+            blend_utils.select(end)
+            self.report({'WARNING'}, str(error))
+            return {'CANCELLED'}
+        blend_utils.select(device)
+        return {'FINISHED'}
+
+
 class BBE_OT_attach_moved_end(bpy.types.Operator):
     bl_idname = 'bbe.attach_moved_end'
     bl_label = 'Snap Endpoint'
@@ -382,7 +469,7 @@ class BBE_GGT_pipe_axis(bpy.types.GizmoGroup):
             self.dial.target_set_prop('offset',obj,'bbe_supply_roll')
             self.owner = obj
 
-CLASSES = (BBE_OT_scale_bytebeat, BBE_OT_roll_pipe, BBE_OT_attach_moved_end, BBE_GGT_pipe_axis, BBE_GGT_endpoint_snap)
+CLASSES = (BBE_OT_add_power_source, BBE_OT_scale_bytebeat, BBE_OT_roll_pipe, BBE_OT_attach_moved_end, BBE_GGT_pipe_axis, BBE_GGT_endpoint_snap)
 def register():
     bpy.types.Object.bbe_bytebeat_width = bpy.props.FloatProperty(
         name='ByteBeat Thickness', description='Cable width multiplier with fixed endpoints',

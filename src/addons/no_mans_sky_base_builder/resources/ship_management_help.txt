@@ -7,7 +7,9 @@ Ships: choose Main or Expedition, select a ship, and move it up/down. Ownership,
 
 Inventory: drag to move or swap items. Technology uses 18 shared game icons; cargo uses text. Cargo has two six-row pages selected by the page button or mouse wheel. Search Add Item by localized English name or ID. Right-click chargeable technology to edit charge, or applicable upgrades to change their procedural # roll. Existing rolls for the same upgrade in this save can be reused. The game calculates final rolled values. Individual products such as Orbital Uplink occupy one slot each; larger quantities are distributed into free unlocked cells or rejected when space is insufficient. Unknown existing items remain intact. Unlock All expands technology to 60 and cargo to 120 cells.
 
-Hyperslots: purple SC cells with a double outline and purple item text. Right-click an existing cell, choose Move Hyperslot, then click an unlocked destination. Escape cancels the move. No hyperslot creation or deletion is offered. Existing counts above four are preserved with an instability warning. Linked technologies use game LinkColour on orthogonal, same-family neighbors; upgrade accents use UpgradeColour.
+Copy technology: on the Technology tab, Copy All captures the current draft's complete technology layout. Select another ship and use Paste All Technology, then review the source and destination before Replace Technology. This replaces all technology records (including exact procedural rolls, charge, damage and installation state), unlocked cells, grid dimensions and hyperslots. Cargo, ship identity, class and base stats are preserved. The clipboard stays available for repeated pastes until the manager session closes; copying again replaces it. Ship-specific technology may not work on another ship type. Changes remain in the draft until Save Changes.
+
+Hyperslots: purple SC cells with a double outline and purple item text. Right-click an existing cell, choose Move Hyperslot, then click an unlocked destination. Escape cancels the move. Moving preserves the existing count; Paste All Technology replaces the count and positions with the copied layout. Counts above four are shown with an instability warning. Linked technologies use game LinkColour on orthogonal, same-family neighbors; upgrade accents use UpgradeColour.
 
 Ship stats: the panel displays saved base rolls. Technology output and weapon DPS are calculated in game; no estimated auto-layout or DPS projection is offered.
 
@@ -18,3 +20,29 @@ Backups: every save export or edit captures both save points and available metad
 Optimizer: add, remove, rename or reorder categories and add/remove/reorder part IDs. Earlier entries are serialized first; unlisted objects keep their relative order at the end. Removing a priority entry does not delete build objects. Functional part order can affect game selection/handling, including cockpit roles; no universal maximum-stat guarantee is made. Exact duplicate removal compares the complete saved object record, including orientation, scale and other fields.
 
 Provenance: optimizer and management logic independently implemented. No TazMD code/templates used. Tiny technology icons and item metadata were extracted from installed No Man's Sky game data (Hello Games). Steam metadata codec adapted from libNOM.io, Copyright Christian Engelhardt 2021, GPL-3.0-only, https://github.com/zencq/libNOM.io; see licenses/libNOM.io-GPL-3.0.txt. In-game validation of new save editing features remains necessary.
+
+Technology bonus inspection
+Hover an installed technology to see its per-module bonus values. Double-click,
+choose View Bonuses, or use the right-click View bonuses entry for a persistent
+view. Edit / Roll previews the selected or entered seed before applying it.
+Percentages show two decimal places; fuel usage reductions are negative.
+Values exclude supercharge, adjacency, ship base rolls and difficulty effects.
+Unknown technology IDs show an explicit unavailable message. Inspecting bonuses
+does not modify the draft or the game save. Reference provenance is documented
+in ship_technology_stats_sources.txt alongside the offline stat archive.
+
+Find upgrade rolls
+Select an installed procedural upgrade and click Edit / Roll, or right-click
+and choose Edit / Roll. Enter Roll / Charge inside this screen opens manual
+seed and charge entry. Other items retain their normal quantity/charge editor. The list opens best-first with every five-digit
+seed in the offline reference for that exact upgrade type and class.
+Click a stat header to promote it to priority 1; the previous priorities become
+tie-breakers. Sorting is always best-first. Equal displayed values use the next
+stat, then ascending seed order if every displayed bonus matches. Missing
+bonuses sort last. Fuel/cooldown/dispersion are shown as reductions, so higher
+numbers are better. This compares actual seed combinations; it does not combine
+maximum values from separate seeds into an impossible upgrade.
+Scroll with the wheel, scrollbar, Page Up/Down or Home/End. Click a row to compare
+it with Current. Sorting preserves the selected candidate. Apply Selected Roll
+changes only that module's seed in the draft. Back / Cancel or Escape leaves
+the draft unchanged. Save Changes remains the separate game-save write step.

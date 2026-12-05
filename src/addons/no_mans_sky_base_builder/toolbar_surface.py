@@ -322,6 +322,8 @@ def register():
     for kind in ('HEADER','TOOL_HEADER'):_handlers.append((bpy.types.SpaceView3D.draw_handler_add(draw,(kind,),kind,'POST_PIXEL'),kind))
     _handlers.append((bpy.types.SpaceView3D.draw_handler_add(transform_readout.draw,(),'WINDOW','POST_PIXEL'),'WINDOW'))
     bpy.app.handlers.load_pre.append(transform_readout.clear)
+    bpy.app.handlers.save_pre.append(transform_readout.restore_before_save)
+    bpy.app.handlers.depsgraph_update_post.append(transform_readout.transform_update)
     config=bpy.context.window_manager.keyconfigs.addon
     if config:
         # Header View2D consumes wheel input before the general Screen map.
@@ -336,6 +338,8 @@ def register():
 def unregister():
     global _enabled,_hover
     _enabled=False;_bounds.clear();_records.clear();_pending_layouts.clear();_scroll.clear();_drop_marks.clear();_hover=None
+    bpy.app.handlers.depsgraph_update_post.remove(transform_readout.transform_update)
+    bpy.app.handlers.save_pre.remove(transform_readout.restore_before_save)
     bpy.app.handlers.load_pre.remove(transform_readout.clear)
     transform_readout.clear()
     for keymap,item in _keymaps:keymap.keymap_items.remove(item)

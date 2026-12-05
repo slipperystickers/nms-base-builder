@@ -232,7 +232,7 @@ class NMSAddonPreferences(bpy.types.AddonPreferences):
         layout.label(text="Original creator: DjMonkey")
         layout.prop(self, 'nms_save_folder_path')
         from .save_editor import backup_policy
-        layout.label(text=f'Backup Folder: {backup_policy.root_directory()}', icon='FILE_FOLDER')
+        layout.label(text=f'Backup Folder: {backup_policy.configured_directory()}', icon='FILE_FOLDER')
         row = layout.row(align=True)
         row.operator('bbe.open_backup_root', text='Open Backup Folder', icon='FOLDER_REDIRECT')
         row.operator_context = 'INVOKE_DEFAULT'

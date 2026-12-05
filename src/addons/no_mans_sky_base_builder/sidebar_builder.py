@@ -236,6 +236,8 @@ class BuilderView(InlineView):
             for value, label, _ in ui.enum_items(pivot.options['data'], 'center_of_reflection', context):
                 choices.prop_enum(pivot.options['data'], 'center_of_reflection', value, text=label)
         place(editing, analysis)
+        from . import corvette_cables
+        corvette_cables.draw_mode(shell, context)
         footer = shell.row()
         footer.alignment = 'RIGHT'
         footer.operator('bbe.function_help', text='', outline='circle-help', width=28).topic = 'BUILDER'
@@ -952,7 +954,7 @@ class BBE_OT_sidebar_builder_input(bpy.types.Operator):
             with context.temp_override(region=port):
                 bpy.ops.bbe.custom_menu('INVOKE_DEFAULT', menu=node.kind.upper()+':'+o['identifier'])
         elif node.kind == 'operator':
-            if (o['identifier'] == 'object.nms_group_objects' or
+            if (o['identifier'] in ui.RELEASE_ACTIONS or
                     getattr(view, 'menu', None) in {'io', 'recovery', 'proxies', 'support', 'transforms'}):
                 # Opening a confirmation on press would send the same click's release into it.
                 self.pending_action = (o['identifier'], vars(o['props']).copy())

@@ -14,7 +14,11 @@ LINE_IDS = frozenset({'U_POWERLINE', 'U_BYTEBEATLINE', 'U_PIPELINE', 'U_PORTALLI
 TAG = '_bbe_endpoint_move_lock'
 _rigs = []
 _endpoint_uses = {}
+_tracked_scene = None
+_span_ends = {}
+_pending_ends = set()
 _signature = None
+_scene_size = 0
 _selection_key = None
 _auto_controls = set()
 _busy = False
@@ -26,6 +30,10 @@ def invalidate():
     _signature = None
     _selection_key = None
     _auto_controls.clear()
+
+
+def single_span_endpoint(control):
+    return _endpoint_uses.get(control, 0) == 1
 
 
 def shared_endpoint(control):
@@ -114,9 +122,45 @@ def _include_controls(layer, selected):
         _auto_controls.add(control)
 
 
+def clean_deleted_ends():
+    """Finish native Blender deletions outside dependency-graph evaluation."""
+    if bpy.context.window_manager.is_interface_locked:
+        return .1
+    scene = bpy.context.scene
+    if _pending_ends and scene and scene.session_uid == _tracked_scene:
+        from .cable_delete import remove_orphan_ends
+        candidates = _pending_ends.copy()
+        _pending_ends.clear()
+        remove_orphan_ends(scene, candidates)
+    return None
+
+
+def track_spans(scene, spans):
+    global _tracked_scene, _span_ends
+    if _tracked_scene == scene.session_uid:
+        for removed in _span_ends.keys() - spans.keys():
+            _pending_ends.update(_span_ends[removed])
+    else:
+        _pending_ends.clear()
+    _tracked_scene = scene.session_uid
+    _span_ends = spans
+    if _pending_ends and not bpy.app.timers.is_registered(clean_deleted_ends):
+        bpy.app.timers.register(clean_deleted_ends, first_interval=0)
+
+
+@persistent
+def forget_spans(*_):
+    global _tracked_scene
+    _tracked_scene = None
+    _span_ends.clear()
+    _pending_ends.clear()
+    if bpy.app.timers.is_registered(clean_deleted_ends):
+        bpy.app.timers.unregister(clean_deleted_ends)
+
+
 @persistent
 def refresh_selection(scene=None, _depsgraph=None):
-    global _busy, _signature, _rigs
+    global _busy, _signature, _rigs, _scene_size
     if _busy or _saving:
         return
     context = bpy.context
@@ -127,14 +171,24 @@ def refresh_selection(scene=None, _depsgraph=None):
     _busy = True
     try:
         signature = (scene.as_pointer(), layer.as_pointer(), len(bpy.data.objects))
-        if signature != _signature:
+        # A local unlink can leave the datablock count unchanged. Only count
+        # scene members on a collection change, never on ordinary mouse moves.
+        changed = signature != _signature
+        if changed or (_depsgraph is not None and _depsgraph.id_type_updated('COLLECTION')):
+            size = len(scene.objects)
+            changed = changed or size != _scene_size
+            _scene_size = size
+        if changed:
             _restore()
             _rigs = []
             _endpoint_uses.clear()
+            spans = {}
             for obj in scene.objects:
                 if obj.get('ObjectID') not in LINE_IDS:
                     continue
-                for end in cables.endpoints(obj):
+                ends = cables.endpoints(obj)
+                spans[obj.session_uid] = tuple(end.session_uid for end in ends if end is not None)
+                for end in ends:
                     if end is not None:
                         _endpoint_uses[end] = _endpoint_uses.get(end, 0) + 1
                 if not obj.get(TAG) and not all(obj.lock_location):
@@ -144,6 +198,7 @@ def refresh_selection(scene=None, _depsgraph=None):
                     if not obj.get(TAG):
                         obj[TAG] = True
                     _rigs.append((obj, *ends))
+            track_spans(scene, spans)
             _signature = signature
         object_mode = context.mode == 'OBJECT'
         if not _rigs:
@@ -175,6 +230,7 @@ def reset(_unused=None):
 def before_save(_unused=None):
     global _saving
     _saving = True
+    clean_deleted_ends()
     _restore()  # Files remain protected when opened without BBE enabled.
 
 
@@ -187,6 +243,7 @@ def after_save(_unused=None):
 
 _HANDLERS = (
     ('depsgraph_update_post', refresh_selection),
+    ('load_pre', forget_spans), ('undo_pre', forget_spans),
     ('load_post', reset), ('undo_post', reset), ('redo_post', reset),
     ('save_pre', before_save), ('save_post', after_save), ('save_post_fail', after_save),
 )
@@ -210,4 +267,5 @@ def unregister():
     _rigs = []
     _endpoint_uses.clear()
     _saving = False
+    forget_spans()
     invalidate()

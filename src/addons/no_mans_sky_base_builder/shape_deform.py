@@ -50,7 +50,7 @@ class Surface:
         self.aspect=footprint[0]/footprint[1]
         self.correction=np.asarray(correction,dtype=float)
 
-    def matrices(self,s):
+    def matrices(self,s,*,tiles=False):
         import numpy as np
         if not len(self.points):return np.empty((0,4,4))
         dims=np.array(dimensions(s))
@@ -116,15 +116,26 @@ class Surface:
         matrices[:,:3,1]=v*scale[:,None]
         matrices[:,:3,2]=n*scale[:,None]
         matrices[:,:3,3]=pos
+        if hasattr(self,'sculpt_indices'):
+            matrices=matrices[self.sculpt_indices] @ self.sculpt_offsets
+        elif hasattr(self,'piece_indices'):
+            matrices=matrices[self.piece_indices]
+        if tiles:return matrices
         local=Matrix.LocRotScale(Vector(s.offset),Euler(s.turn).to_quaternion(),Vector((s.size/(self.fill_scale or 1.),)*3))
         return matrices @ (np.asarray(local) @ self.correction)
 
 
-def surface(root,s,footprint,correction,*,refined=None,reflow=False,planar=False,budgeted=False):
+def surface(root,s,footprint,correction,*,refined=None,reflow=False,planar=False,budgeted=False,sculpt=False):
+    if root is not None and root.get('bbe_shape_mesh_tiles'):
+        from . import shape_surface, shape_pieces
+        result=(shape_surface.refill(root,s,footprint,correction) if reflow and s.fill_gaps and s.fit
+                else shape_surface.Surface(root,s,footprint,correction))
+        shape_pieces.apply_openings(root,result,s)
+        return result
     from types import SimpleNamespace
     from . import shape_layout
     protected = s.fit and (s.filled_2d if s.dimension=='D2' else s.preserve_edges and s.shell in shape_layout.FACETED)
-    dims=tuple(root.get('bbe_shape_rest_dims',dimensions(s))) if root and not (reflow and protected) else dimensions(s)
+    dims=tuple(root.get('bbe_shape_rest_dims',dimensions(s))) if root and not (reflow and protected and not root.get('bbe_shape_sculpt')) else dimensions(s)
     layout=SimpleNamespace(width=dims[0],depth=dims[1],height=dims[2],
         **{key:getattr(s,key) for key in ('dimension','outline','shell','detail','sides','flat','fit','filled_2d','preserve_edges','tube_ratio','pole_taper')})
     fill_scale=root.get('bbe_shape_fill_scale') if root is not None else None
@@ -154,5 +165,13 @@ def surface(root,s,footprint,correction,*,refined=None,reflow=False,planar=False
     result.fill_scale=fill_scale
     result.slots=slots
     result.groups=groups
+    result.base_slots=slots
+    if sculpt or (root is not None and root.get('bbe_shape_sculpt')):
+        from . import shape_sculpt
+        shape_sculpt.restore(result,root,all_cells)
+    from . import shape_pieces
+    shape_pieces.apply_openings(root,result,s)
+    if len(result.slots)>shape_layout.MAX_PARTS:
+        raise ValueError('This shell and its local detail exceed the 4,096-piece limit.')
     return result
 

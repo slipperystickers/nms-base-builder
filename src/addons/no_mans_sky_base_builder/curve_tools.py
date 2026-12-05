@@ -162,6 +162,18 @@ def own_data(obj):
         obj.data = obj.data.copy()
 
 
+def preset_points(obj):
+    p = obj.bbe_curve
+    points,closed=shape_points(p.kind,p.radius,p.width,p.height,p.turns,p.sweep,p.points,
+                               radius_taper=p.radius_taper if p.kind=='HELIX' else 0)
+    if obj.get('bbe_curve_reflected_z'):
+        points = [tuple((x, y, -z) for x, y, z in record) for record in points]
+    if obj.get('bbe_curve_start_at_origin'):
+        origin=Vector(points[0][0])
+        points=[tuple(tuple(Vector(v)-origin) for v in record) for record in points]
+    return points, closed
+
+
 def rebuild(obj, reset=False):
     global _building
     if _building or not editable(obj) or obj.bbe_curve.kind == 'FREE':
@@ -170,11 +182,7 @@ def rebuild(obj, reset=False):
     try:
         own_data(obj)
         p=obj.bbe_curve
-        points,closed=shape_points(p.kind,p.radius,p.width,p.height,p.turns,p.sweep,p.points,
-                                   radius_taper=p.radius_taper if p.kind=='HELIX' else 0)
-        if obj.get('bbe_curve_start_at_origin'):
-            origin=Vector(points[0][0])
-            points=[tuple(tuple(Vector(v)-origin) for v in record) for record in points]
+        points,closed=preset_points(obj)
         if len(points)>p.points:p.points=len(points)
         old=json.loads(obj.get('bbe_curve_baseline','[]'))
         old_handles=json.loads(obj.get('bbe_curve_handle_baseline','[]'))
@@ -477,9 +485,7 @@ def restore_point(bp,record):
 def ensure_handle_baseline(obj):
     """Upgrade an existing preset before its first explicit handle edit."""
     if obj.bbe_curve.kind=='FREE' or obj.get('bbe_curve_handle_baseline'):return
-    p=obj.bbe_curve
-    points,_=shape_points(p.kind,p.radius,p.width,p.height,p.turns,p.sweep,p.points,
-                                   radius_taper=p.radius_taper if p.kind=='HELIX' else 0)
+    points, _ = preset_points(obj)
     obj['bbe_curve_handle_baseline']=json.dumps([(r[1],r[2]) for r in points])
 
 
@@ -1168,6 +1174,8 @@ class BBE_GGT_curve_controls(bpy.types.GizmoGroup):
 
 @persistent
 def reset(*_):
+    from . import curve_assembly
+    curve_assembly.restore()
     _anchors.clear();_drawing.clear()
     # Old child-edit mode saved the guide with selection disabled.
     for obj in bpy.data.objects:

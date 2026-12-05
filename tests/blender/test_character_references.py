@@ -23,8 +23,8 @@ bpy.context.collection.objects.link(part)
 part['ObjectID']='B_COK_D';part['UserData']='0';part['Timestamp']='0';part['order']=0
 baseline = [b.serialise(**options) for options in ({},{'get_presets':True},{'as_prefab':True})]
 tree = module('utils.asset_browser_utils').build_category_tree(favourite_ids=[])
-assert set(tree['Character References'])=={'Standing','Seated'}
-assert sum(map(len,tree['Character References'].values()))==14
+assert set(tree['Character References'])=={'Standing','Seated','Seated in Chair'}
+assert sum(map(len,tree['Character References'].values()))==21
 references=[]
 for pose in c.POSES:
     for race,label in c.RACES:
@@ -37,7 +37,11 @@ for pose in c.POSES:
         assert not obj.hide_select and not any(tuple(obj.lock_location)+tuple(obj.lock_rotation)+tuple(obj.lock_scale))
         assert not obj.parent and not obj.constraints and not obj.animation_data
         assert not {'ObjectID','SnapID','PresetID'}.intersection(obj.keys())
-        assert abs(min(v.co.z for v in obj.data.vertices))<.003, (race,pose,'ungrounded')
+        if pose=='CHAIR':
+            assert not obj['bbe_character_detailed']
+            assert obj.data==c.mesh_for(race,'CHAIR',False)
+        else:
+            assert abs(min(v.co.z for v in obj.data.vertices))<.003, (race,pose,'ungrounded')
         obj.location=(len(references)*.3,-2,1)
         obj.rotation_euler=(.2,.4,.6)
         obj.scale=(1.4,.9,1.1)
@@ -55,6 +59,8 @@ images[0].filepath='C:/missing-on-this-computer/texture.webp'
 assert module('hd_library').relink_texture_images()>=1 and Path(images[0].filepath).is_file()
 assert bpy.ops.object.nms_switch_proxies_to_low()=={'FINISHED'}
 assert all(obj.matrix_world==matrices[obj.name] for obj in references)
+assert all(bool(obj['bbe_character_detailed'])==(obj['bbe_character_pose']!='CHAIR')
+           for obj in references)
 assert [b.serialise(**options) for options in ({},{'get_presets':True},{'as_prefab':True})]==baseline
 assert b.get_all_parts(include_lines=True)==[part]
 assert not b.get_all_presets()
@@ -78,10 +84,21 @@ assert bpy.context.active_object.get(c.TAG)
 path=QA/'character-references-roundtrip.blend'
 bpy.ops.wm.save_as_mainfile(filepath=str(path))
 bpy.ops.wm.open_mainfile(filepath=str(path))
-assert len([obj for obj in bpy.context.scene.objects if obj.get(c.TAG)])==15
+assert len([obj for obj in bpy.context.scene.objects if obj.get(c.TAG)])==22
+assert all(not obj['bbe_character_detailed'] for obj in bpy.context.scene.objects
+           if obj.get('bbe_character_pose')=='CHAIR')
 for name,matrix in matrices.items():
     assert bpy.data.objects[name].matrix_world==matrix
 assert b.serialise()==baseline[0]
-report('character-references',dict(status='PASS',models=14,browser_operator=True,
+hd=module('hd_library')
+installed_root=hd.characters_root
+try:
+    hd.characters_root=lambda:None
+    bpy.context.scene.bbe_detailed_proxies=True
+    obj=c.add(bpy.context,c.asset_id('GEK_DEFAULT','CHAIR'))
+    assert not obj['bbe_character_detailed'] and 'Character Pack' in obj['bbe_character_asset_warning']
+finally:
+    hd.characters_root=installed_root
+report('character-references',dict(status='PASS',models=21,browser_operator=True,
        quality_preserves_transforms=True,shared_textures=len(images),save_reload=True,
        excluded_formats=formats+['.nmsship','project JSON','clipboard/native Objects']))

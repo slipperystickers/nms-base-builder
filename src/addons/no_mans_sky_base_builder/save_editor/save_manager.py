@@ -1,5 +1,7 @@
 import bpy
 import json
+import os
+from pathlib import Path
 from bpy.app.handlers import persistent
 from .. import builder, builder_v2, progress_ui
 from . import save_editor_dependencies
@@ -8,10 +10,83 @@ from .save_editor_utils import BaseType, BaseData
 
 BUILDER = builder.get_builder()
 
-# A game-save destination belongs to this Blender session, not to a .blend
-# received from another user. Keep only values here: RNA dies on file load.
+# A selected build belongs to this session, never to an incoming .blend.
+# Account and slot defaults are remembered separately in the local profile.
+# Keep only values here: RNA dies on file load.
 _project_session = None
 _restoring_session = False
+
+
+def selection_file():
+    return Path(bpy.utils.user_resource('CONFIG', create=True)) / 'bbe-save-selection.json'
+
+
+def remembered_selection():
+    try:
+        saved = json.loads(selection_file().read_text(encoding='utf8'))
+        if (isinstance(saved, dict) and saved.get('version') == 1
+                and isinstance(saved.get('account'), str)
+                and isinstance(saved.get('slot'), str)):
+            return saved
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def remember_selection(data):
+    """Persist identifiers immediately; never store a ship/base or save contents."""
+    if _restoring_session:
+        return
+    try:
+        path = selection_file()
+        saved = dict(version=1, account=data.nms_account_selected, slot=data.nms_save_slot)
+        temp = path.with_suffix(f'.{os.getpid()}.tmp')
+        temp.write_text(json.dumps(saved, indent=2), encoding='utf8')
+        temp.replace(path)
+    except OSError as exc:
+        data.session_status = 'Could not remember the save selection for next time.'
+        print(f'BBE Save Manager: remembering selection failed: {exc}')
+
+
+def restore_selection(data, context):
+    """Resolve local identifiers against fresh discovery, leaving the build unselected."""
+    global _restoring_session
+    saved = remembered_selection()
+    account = saved.get('account', data.last_account_selected)
+    slot = saved.get('slot', data.last_slot_selected)
+    _restoring_session = True
+    try:
+        data.session_status = ''
+        data.nms_base_type = BaseType.CORVETTE
+        data.reset_base_list()
+        SaveManager.enum_accounts_list = data.get_accounts_enum_list(context)
+        SaveManager.enum_save_slots_list = [('Default', 'Select Save Slot', '')]
+        SaveManager.data_save_slot = []
+        data.nms_account_selected = data.last_account_selected = 'Default'
+        data.nms_save_slot = data.last_slot_selected = 'Default'
+        if account == 'Default':
+            return
+        if account not in {item[0] for item in SaveManager.enum_accounts_list}:
+            data.session_status = 'Remembered account is unavailable. Select an account.'
+            return
+        data.nms_account_selected = data.last_account_selected = account
+        SaveManager.enum_save_slots_list = data.get_save_slots_list()
+        if slot == 'Default':
+            return
+        if slot not in {item[0] for item in SaveManager.enum_save_slots_list}:
+            data.session_status = 'Remembered save slot is unavailable. Select a save slot.'
+            return
+        data.nms_save_slot = data.last_slot_selected = slot
+        current = data.get_current_slot_data()
+        SaveManager.extracted_base_data = save_editor_utils.extract_bases_list_from_save(current['saves'])
+        SaveManager.enum_base_list = data.get_bases_enum_list(SaveManager.extracted_base_data)
+        SaveManager.save_data_loaded = True
+    except Exception as exc:
+        data.reset_base_list()
+        data.session_status = 'Could not reload the save. Choose the save slot again or refresh.'
+        print(f'BBE Save Manager: remembered selection refresh failed: {exc}')
+    finally:
+        _restoring_session = False
 
 
 def _build_identity(base):
@@ -254,16 +329,7 @@ class SaveManager(bpy.types.PropertyGroup):
         if _restoring_session or not self.check_plugin_enabled:
             return
         save_editor_dependencies.installDependencies()
-        if self.nms_base_type != BaseType.CORVETTE:
-            self.nms_base_type = BaseType.CORVETTE
-        SaveManager.enum_accounts_list = self.get_accounts_enum_list(context)
-        
-        # set value of accounts from values from last changes
-        # check if stored account is present in newly generated list, if yes updated current list's index to it
-        for account in SaveManager.enum_accounts_list:
-            if account[0] == self.last_account_selected:
-                self.nms_account_selected = self.last_account_selected
-                break
+        restore_selection(self, context)
 
     #function runs after an account is selected
     def on_account_list_change(self):
@@ -288,6 +354,7 @@ class SaveManager(bpy.types.PropertyGroup):
         
         # store account selected so that it can be used as default values next time this feature is enabled
         self.last_account_selected = self.nms_account_selected
+        remember_selection(self)
         
     # function that generates list of accounts to populate UI
     # this is called when save editor is enabled
@@ -323,6 +390,7 @@ class SaveManager(bpy.types.PropertyGroup):
             self.nms_base_index = "Default"
         
         self.last_slot_selected = self.nms_save_slot 
+        remember_selection(self)
             
     # Called when account is selected
     # creates List of data for UI of save slots

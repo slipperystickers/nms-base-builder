@@ -227,6 +227,7 @@ def files_module():
     utilities = types.ModuleType(editor.__name__ + '.save_editor_utils')
     utilities.BaseType = types.SimpleNamespace(CORVETTE='PlayerShipBase')
     utilities.BaseData = object; utilities.ShowMessageBox = lambda *a, **k: None
+    utilities.get_lastes_save_file_location = lambda paths: max(paths, key=lambda p: Path(p).stat().st_mtime_ns)
     sys.modules[utilities.__name__] = utilities
     translation = types.ModuleType(editor.__name__ + '.save_translation')
     translation.SaveTranslation = type('SaveTranslation', (), {})
@@ -238,6 +239,14 @@ def files_module():
 class PublicationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls): cls.files = files_module()
+
+    def test_displaying_backup_path_does_not_probe_the_volume(self):
+        policy = self.files.backup_policy
+        folder = Path.home() / 'detached-backup-volume'
+        with patch.object(policy, 'settings', return_value=(str(folder), 20)):
+            with patch.object(Path, 'resolve', side_effect=AssertionError('Volume accessed during display')):
+                self.assertEqual(policy.configured_directory(), folder)
+            self.assertEqual(policy.root_directory(), folder.resolve())
 
     def make_files(self, directory):
         paths = [directory / 'save9.hg', directory / 'save10.hg']

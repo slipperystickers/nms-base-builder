@@ -191,11 +191,49 @@ def restore_single_selection(imported):
                     obj.select_set(False)
 
 
+def partial_curve_selection(context):
+    from .curve_tools import selected_guide
+    selected = set(context.selected_objects)
+    return {obj: guide for obj in selected
+            if (guide := selected_guide(obj, context.scene, context.view_layer))
+            and guide not in selected}
+
+
+class BBE_OT_copy_curve_parts(bpy.types.Operator):
+    bl_idname = 'bbe.copy_curve_parts'
+    bl_label = 'Copy Selected Curve Parts'
+
+    @classmethod
+    def poll(cls, context):
+        return (context.area and context.area.type == 'VIEW_3D'
+                and context.mode == 'OBJECT' and bool(partial_curve_selection(context)))
+
+    def execute(self, context):
+        from .utils.curve import detach_follower
+        context.view_layer.update()
+        partial = partial_curve_selection(context)
+        copies = {}
+        try:
+            for obj, guide in partial.items():
+                copy = copies[obj] = obj.copy()
+                detach_follower(copy, guide, obj.matrix_world.copy())
+            # Native copybuffer follows ID dependencies. Give it baked copies
+            # without the guide dependency, keeping the actual row editable.
+            selection = [copies.get(obj, obj) for obj in context.selected_objects]
+            with context.temp_override(selected_objects=selection):
+                return bpy.ops.view3d.copybuffer()
+        finally:
+            for copy in copies.values():
+                bpy.data.objects.remove(copy)
+
+
 def start_copy():
+    bpy.utils.register_class(BBE_OT_copy_curve_parts)
     bpy.utils.register_class(BBE_OT_copy_bound_cable)
     config = bpy.context.window_manager.keyconfigs.addon
     if config:
         km = config.keymaps.new(name='3D View', space_type='VIEW_3D')
+        _keymaps.append((km,km.keymap_items.new('bbe.copy_curve_parts','C','PRESS',ctrl=True,head=True)))
         _keymaps.append((km,km.keymap_items.new('bbe.copy_bound_cable','C','PRESS',ctrl=True,head=True)))
 
 
@@ -204,6 +242,7 @@ def stop_copy():
         km.keymap_items.remove(item)
     _keymaps.clear()
     bpy.utils.unregister_class(BBE_OT_copy_bound_cable)
+    bpy.utils.unregister_class(BBE_OT_copy_curve_parts)
     if bpy.app.timers.is_registered(discard_unused):
         bpy.app.timers.unregister(discard_unused)
     discard_unused()

@@ -432,11 +432,16 @@ class AssetBrowserObjectSelected(bpy.types.Operator):
             else:
                 bpy_obj.matrix_world = placement_matrix
 
-            from .. import snap_markers
+            from .. import cable_connections as cables, snap_markers
             from ..base_snapping import PIPE_PARTS
             with placement_view(context):
                 target_id = selected_target.get('ObjectID') if selected_target is not None else None
-                if self.object_id in PIPE_PARTS and target_id in PIPE_PARTS:
+                cable_kind = cables.placement_kind(selected_target)
+                if cable_kind and self.object_id not in cables.KINDS:
+                    if asset_browser_utils.auto_snap_enabled():
+                        bpy.context.view_layer.update()
+                        cables.snap_new_device(bpy_obj, selected_target, cable_kind)
+                elif self.object_id in PIPE_PARTS and target_id in PIPE_PARTS:
                     target = BUILDER.get_builder_object_from_bpy_object(selected_target)
                     if target and item.snap_to(target) is False and self.object_id == 'BASE_BUBPIPE':
                         bpy.data.objects.remove(bpy_obj, do_unlink=True)
@@ -444,7 +449,8 @@ class AssetBrowserObjectSelected(bpy.types.Operator):
                         return {'CANCELLED'}
                 elif (self.object_id not in PIPE_PARTS and target_id not in PIPE_PARTS
                       and asset_browser_utils.auto_snap_enabled()):
-                    snap_markers.place_initial(bpy.context, bpy_obj, selected_target)
+                    if snap_markers.place_initial(bpy.context, bpy_obj, selected_target) and self.object_id not in cables.KINDS:
+                        bpy_obj.matrix_world = builder_v2.uniform_placement(bpy_obj.matrix_world)
                 blend_utils.select(bpy_obj)
             asset_browser.add_to_recents_list(self.object_id)
             self.report({'INFO'}, f"Added {self.object_id} to scene")

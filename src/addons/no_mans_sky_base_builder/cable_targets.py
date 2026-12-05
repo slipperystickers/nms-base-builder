@@ -10,7 +10,7 @@ from bpy_extras.view3d_utils import location_3d_to_region_2d, region_2d_to_locat
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
 from . import cable_connections as cables
-from . import i18n
+from . import i18n, corvette_cables
 
 SESSIONS = {}
 _index_key = None
@@ -163,6 +163,7 @@ class BBE_OT_cable_start(bpy.types.Operator):
 
     new_point: bpy.props.BoolProperty(options={'SKIP_SAVE', 'HIDDEN'})
     source_name: bpy.props.StringProperty(options={'SKIP_SAVE', 'HIDDEN'})
+    excluded_names: bpy.props.StringProperty(options={'SKIP_SAVE', 'HIDDEN'})
     branch_queue: bpy.props.StringProperty(options={'SKIP_SAVE', 'HIDDEN'})
     source_key: bpy.props.StringProperty(options={'SKIP_SAVE', 'HIDDEN'})
     group_power: bpy.props.BoolProperty(options={'SKIP_SAVE', 'HIDDEN'})
@@ -217,6 +218,9 @@ class BBE_OT_cable_start(bpy.types.Operator):
         if source is not None:
             current = session(context)
             current['source'] = source
+            if self.excluded_names:
+                current['excluded_devices'] = {obj for name in json.loads(self.excluded_names)
+                                               if (obj := context.scene.objects.get(name)) is not None}
             if self.branch_queue:
                 # Divide's dialog closes before this viewport session starts.
                 # Resolve its ordered junctions here, including repeated midpoints.
@@ -271,7 +275,7 @@ class BBE_OT_cable_start(bpy.types.Operator):
             window,area=context.window,context.area
             region=next((r for r in area.regions if r.type=='WINDOW'),None)
             if region is None:return {'CANCELLED'}
-            values={k:getattr(self,k) for k in ('kind', 'new_point', 'source_name', 'source_key', 'branch_queue', 'group_power', 'chain', 'repeat_placement', 'selected_only', 'launch_ready', 'launch_x', 'launch_y')}
+            values={k:getattr(self,k) for k in ('kind', 'new_point', 'source_name', 'source_key', 'branch_queue', 'excluded_names', 'group_power', 'chain', 'repeat_placement', 'selected_only', 'launch_ready', 'launch_x', 'launch_y')}
             values.update(launch_ready=True,launch_x=self.launch_x if self.launch_x>=0 else event.mouse_x,
                           launch_y=self.launch_y if self.launch_y>=0 else event.mouse_y)
             scene = context.scene
@@ -281,6 +285,12 @@ class BBE_OT_cable_start(bpy.types.Operator):
                     bpy.ops.bbe.start_cable_connection('INVOKE_DEFAULT',**values)
             bpy.app.timers.register(start,first_interval=.02)
             return {'FINISHED'}
+        if corvette_cables.mode(context.scene) == 'UNKNOWN':
+            values = {p.identifier: getattr(self, p.identifier) for p in self.properties.bl_rna.properties
+                      if p.identifier != 'rna_type' and self.properties.is_property_set(p.identifier)}
+            if corvette_cables.prompt(context, 'bbe.start_cable_connection', **values):
+                return {'FINISHED'}
+        self._press_start = None
         result = self.execute(context)
         if result == {'FINISHED'}:
             self._session=session(context);self._session['cursor_owner']=self
@@ -360,7 +370,14 @@ class BBE_OT_cable_start(bpy.types.Operator):
             gpu.state.blend_set('ALPHA')
             shader.bind()
             socket = start_position(context, self._session)
-            if socket is not None and not (self._pipe and self._pipe.active):
+            limited = socket is not None and corvette_cables.mode(context.scene) == 'COLLISION_SAFE'
+            relay_lines = []
+            if limited:
+                hit = pick_socket(context, Vector(self._xy))
+                dest = hit.world_position if hit else region_2d_to_location_3d(self._region, context.region_data, self._xy, socket)
+                if self.kind == cables.TELEPORT:
+                    relay_lines = corvette_cables.preview_geometry(self.kind, socket, dest, self._session['first'][0])
+            if socket is not None and not relay_lines and not (self._pipe and self._pipe.active):
                 start = location_3d_to_region_2d(self._region, context.region_data, socket)
                 if start is not None:
                     dx, dy = x - start.x, y - start.y
@@ -371,6 +388,24 @@ class BBE_OT_cable_start(bpy.types.Operator):
                         gpu.state.line_width_set(2.5 * scale)
                         shader.uniform_float('color', cables.COLORS[self.kind])
                         self._wire_batch.draw(shader)
+            if relay_lines:
+                projected = [location_3d_to_region_2d(self._region, context.region_data, p) for p in relay_lines]
+                coords = [p for a, b in zip(projected[::2], projected[1::2])
+                          if a is not None and b is not None for p in (a, b)]
+                if coords:
+                    shader.uniform_float('color', cables.COLORS[self.kind])
+                    batch_for_shader(shader, 'LINES', {'pos': coords}).draw(shader)
+            elif limited and self.kind != cables.TELEPORT:
+                for f in corvette_cables.fractions((dest - socket).length):
+                    mark = socket.lerp(dest, f)
+                    screen = location_3d_to_region_2d(self._region, context.region_data, mark)
+                    if screen is not None:
+                        with gpu.matrix.push_pop():
+                            gpu.matrix.translate((*screen, 0))
+                            gpu.matrix.scale_uniform(5 * scale)
+                            gpu.state.line_width_set(2 * scale)
+                            shader.uniform_float('color', cables.COLORS[self.kind])
+                            self._ring_batch.draw(shader)
             with gpu.matrix.push_pop():
                 gpu.matrix.translate((x, y, 0))
                 gpu.matrix.scale_uniform(9 * scale)
@@ -429,14 +464,28 @@ class BBE_OT_cable_start(bpy.types.Operator):
                 return {'FINISHED', 'PASS_THROUGH'}
         # A wiring session launched by a gizmo owns the modal input handler.
         # Pick with the same screen positions used to draw the connector rings.
-        if event.type == 'LEFTMOUSE' and event.value == 'PRESS' and self._xy is not None:
+        choose = event.type == 'LEFTMOUSE' and event.value == 'PRESS'
+        if event.type == 'LEFTMOUSE' and event.value == 'RELEASE' and self._press_start is not None:
+            choose = self._xy is not None and (Vector(self._xy) - self._press_start).length > 6
+            self._press_start = None
+        if choose and self._xy is not None:
             mouse = Vector(self._xy)
+            if (event.value == 'PRESS' and self._session['first'] is None and not self.group_power
+                    and corvette_cables.mode(context.scene) == 'COLLISION_SAFE'):
+                self._press_start = mouse.copy()
             with context.temp_override(window=self._window, area=self._area, region=self._region):
                 # The modal launcher owns no undo step. Commit a completed
                 # group route in the nested click operator so redo has a snapshot.
+                commit_undo = self.group_power or (self._session['first'] is not None
+                                                   and corvette_cables.mode(context.scene) == 'COLLISION_SAFE')
                 hit = pick_socket(context, mouse)
                 if hit is not None:
-                    bpy.ops.bbe.click_cable_target('EXEC_DEFAULT', self.group_power,
+                    first = self._session['first']
+                    if (first and first[0] and first[0].name == hit.owner and first[1] == hit.key
+                            and event.value == 'PRESS' and corvette_cables.mode(context.scene) == 'COLLISION_SAFE'):
+                        self._press_start = mouse.copy()
+                        return {'RUNNING_MODAL'}
+                    bpy.ops.bbe.click_cable_target('EXEC_DEFAULT', commit_undo,
                                                    owner=hit.owner, key=hit.key, kind=hit.kind)
                 elif self.kind in (cables.POWER, cables.BYTEBEAT, cables.SUPPLY) and not self.selected_only:
                     span = pick_span(context, mouse, self.kind) if self.new_point else None
@@ -448,7 +497,7 @@ class BBE_OT_cable_start(bpy.types.Operator):
                     if depth is None:
                         depth = context.scene.cursor.location
                     position = region_2d_to_location_3d(self._region, context.region_data, mouse, depth)
-                    bpy.ops.bbe.click_cable_target('EXEC_DEFAULT', self.group_power, kind=self.kind, free=True, position=position)
+                    bpy.ops.bbe.click_cable_target('EXEC_DEFAULT', commit_undo, kind=self.kind, free=True, position=position)
             self.update_pipe()
             return {'RUNNING_MODAL'}
         return {'PASS_THROUGH'}
@@ -618,6 +667,8 @@ class BBE_OT_cable_target(bpy.types.Operator):
                 raise ValueError('The first device was removed. Choose the cable again.')
             cable = cables.connect(first[0], first[1], obj, self.key, self.kind, get_builder(),
                                    free_start=current['first_local'], free_end=position)
+            if corvette_cables.mode(context.scene) == 'COLLISION_SAFE':
+                corvette_cables.split(cable, get_builder())
         except (ValueError, ReferenceError) as error:
             self.report({'WARNING'}, str(error))
             return {'CANCELLED'}
@@ -792,6 +843,10 @@ class BBE_GGT_cable_targets(bpy.types.GizmoGroup):
 
     @classmethod
     def poll(cls, context):
+        from . import circuit_test
+        preview = circuit_test.current(context)
+        if preview and context.active_object in preview.ids and not session(context):
+            return False
         return connectors_visible(context) and context.mode == 'OBJECT' and bool(session(context) or any(
             o.get('ObjectID') in cables.KINDS or o.get('ObjectID') in cables.SRT_IDS or
             o.get('ObjectID') in cables.BEAT_SOCKETS or o.get('rig_item') or any(cables.local_sockets(o, kind) for kind in cables.KINDS)

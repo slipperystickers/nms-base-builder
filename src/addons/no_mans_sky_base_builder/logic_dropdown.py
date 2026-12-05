@@ -7,7 +7,7 @@ import time
 import bpy
 import blf
 import gpu
-from . import curve_widgets as ui, i18n, styled_ui as art
+from . import curve_widgets as ui, i18n, styled_ui as art, corvette_cables
 from pathlib import Path
 
 _sessions=[]
@@ -26,7 +26,7 @@ class BBE_OT_logic_dropdown(bpy.types.Operator):
         self.region=next((r for r in self.area.regions if r.type=='WINDOW'),None)
         if not self.region:return {'CANCELLED'}
         self.scene=context.scene;self.scale=max(.65,context.preferences.system.ui_scale*.88)
-        self.width=460*self.scale;self.height=344*self.scale
+        self.width=460*self.scale;self.height=414*self.scale
         sidebar=next((r.width for r in self.area.regions if r.type=='UI'),0) if self.area.spaces.active.show_region_ui else 0
         available=self.region.width-sidebar
         self.x=max(4,min((self.anchor_x if self.anchor_x>=0 else event.mouse_x)-self.region.x-50*self.scale,available-self.width-4))
@@ -48,14 +48,17 @@ class BBE_OT_logic_dropdown(bpy.types.Operator):
     def elements(self):
         result=[('help',426,12,22,24,'?',True),
                 ('kind',88,54,360,30,dict((k,n) for k,n,_ in KINDS).get(self.scene.nms_main.line_switch,'Electrical Wire'),True),
-                ('place',12,91,436,31,'Place Cables',True),
-                ('point',12,155,214,30,'New Point',self.scene.nms_main.line_switch!='TELEPORT'),
-                ('connect',234,155,214,30,'Connect',True),
-                ('divide',12,189,214,30,'Divide',self.scene.nms_main.line_switch!='TELEPORT'),
-                ('disconnect',234,189,214,30,'Disconnect',True),
-                ('repair',12,226,436,28,'Repair Selected SRT Connections',True)]
+                ('place',12,125,436,31,'Place Cables',True),
+                ('point',12,189,214,30,'New Point',self.scene.nms_main.line_switch!='TELEPORT'),
+                ('connect',234,189,214,30,'Connect',True),
+                ('divide',12,223,214,30,'Divide',self.scene.nms_main.line_switch!='TELEPORT'),
+                ('disconnect',234,223,214,30,'Disconnect',True),
+                ('circuits',12,375,436,30,'Circuit Library',True),
+                ('repair',12,260,436,28,'Repair Selected SRT Connections',True)]
         for index,(key,label) in enumerate([('button','BTN'),('wall_switch','SWITCH'),('prox_switch','PROX'),('inv_switch','INV'),('auto_switch','AUTO'),('floor_switch','FLOOR'),('beat_switch','BEAT')]):
-            result.append(('logic_'+key,12+index*62.3,281,58,52,label,True))
+            result.append(('logic_'+key,12+index*62.3,315,58,52,label,True))
+        for index, (key, label, _) in enumerate(corvette_cables.CHOICES):
+            result.append(('distance_'+key, 88+index*180, 90, 177, 27, label, True))
         if self.dropdown:
             for index,(key,label,_) in enumerate(KINDS):result.append(('kind_'+key,88,85+index*30,360,30,label,True))
         return result
@@ -82,12 +85,17 @@ class BBE_OT_logic_dropdown(bpy.types.Operator):
             self.label(self.x+50*s,self.top-30*s,'Logic',15,art.TEXT)
             ui.line(shader,(self.x+12*s,self.top-45*s),(self.x+self.width-12*s,self.top-45*s),s,art.EDGE)
             self.label(self.x+15*s,self.top-74*s,'Cable',13,art.MUTED)
-            self.label(self.x+15*s,self.top-146*s,'OPERATIONS',11,art.MUTED)
-            self.label(self.x+15*s,self.top-274*s,'LOGIC COMPONENTS',11,art.MUTED)
+            self.label(self.x+15*s,self.top-108*s,'Distances',13,art.MUTED)
+            self.label(self.x+15*s,self.top-180*s,'OPERATIONS',11,art.MUTED)
+            self.label(self.x+15*s,self.top-308*s,'LOGIC COMPONENTS',11,art.MUTED)
             for item in self.elements():
                 key,_,_,_,_,label,enabled=item;x,y,w,h=self.bounds(item);hot=self.hover==key and enabled
                 text=art.TEXT if enabled else art.MUTED
                 if key=='place':art.gradient_box(x,y,w,h,7*s,art.HOVER if hot else art.PRIMARY,(.388,.267,.620,1))
+                elif key.startswith('distance_'):
+                    selected = key == 'distance_' + corvette_cables.mode(self.scene)
+                    ui.rounded(shader,x,y,w,h,6*s,art.ACCENT if selected else art.EDGE)
+                    ui.rounded(shader,x+s,y+s,w-2*s,h-2*s,5*s,art.PRIMARY if selected else art.HOVER if hot else art.SURFACE)
                 elif key=='kind' or key.startswith('kind_'):
                     ui.rounded(shader,x,y,w,h,6*s,art.EDGE if key=='kind' else art.SURFACE)
                     ui.rounded(shader,x+s,y+s,w-2*s,h-2*s,5*s,art.HOVER if hot else art.INK)
@@ -96,6 +104,9 @@ class BBE_OT_logic_dropdown(bpy.types.Operator):
                     thumb=art.preview(Path(__file__).parent/'images/asset_icons'/(parts[key[6:]]+'.png'))
                     art.image(thumb,x+(w-32*s)/2,y+17*s,32*s,32*s)
                     blf.size(0,10*s);tw,_=blf.dimensions(0,label);self.label(x+(w-tw)/2,y+4*s,label,10,text)
+                elif key == 'distance_COLLISION_SAFE':
+                    self.label(x+9*s,y+15*s,label,12,text)
+                    self.label(x+9*s,y+3*s,corvette_cables.RECOMMENDATION,10,text)
                 elif key=='help':art.image(art.icon('circle-help'),x,y+4*s,19*s,19*s)
                 else:
                     if key in symbols:
@@ -111,6 +122,7 @@ class BBE_OT_logic_dropdown(bpy.types.Operator):
                       'divide':'Insert branch points along a selected cable.',
                       'disconnect':'Disconnect the selected cable connections.',
                       'repair':'Repair selected short-range teleporter links.'}
+                tips.update(('distance_'+key, detail) for key, _, detail in corvette_cables.CHOICES)
                 tip=tips.get(self.hover)
                 if tip:
                     size=11*s;tw=min(self.width-20*s,blf.dimensions(0,tip)[0]+18*s)
@@ -119,7 +131,7 @@ class BBE_OT_logic_dropdown(bpy.types.Operator):
                     self.label(tx+8*s,ty+8*s,art.trim(tip,tw-16*s,size),11,art.TEXT)
     def dispatch(self,key,event):
         kind=dict((k,p) for k,_,p in KINDS)[self.scene.nms_main.line_switch]
-        actions={'point':'object.nms_point','connect':'object.nms_connect','divide':'object.nms_divide','disconnect':'object.nms_split','repair':'bbe.repair_srt_connections','help':'bbe.function_help'}
+        actions={'circuits':'bbe.circuit_library','point':'object.nms_point','connect':'object.nms_connect','divide':'object.nms_divide','disconnect':'object.nms_split','repair':'bbe.repair_srt_connections','help':'bbe.function_help'}
         operator='object.nms_logic_'+key[6:] if key.startswith('logic_') else actions.get(key)
         self.close()
         window,area,region=self.window,self.area,self.region
@@ -155,6 +167,8 @@ class BBE_OT_logic_dropdown(bpy.types.Operator):
             if key=='kind':self.dropdown=not self.dropdown
             elif key.startswith('kind_'):self.scene.nms_main.line_switch=key[5:];self.dropdown=False
             elif self.dropdown:self.dropdown=False
+            elif key.startswith('distance_'):
+                bpy.ops.bbe.set_cable_build_mode(mode=key.removeprefix('distance_'))
             else:return self.dispatch(key,event)
             self.area.tag_redraw()
         if event.type=='TIMER':self.area.tag_redraw()

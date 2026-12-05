@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import traceback
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -140,6 +141,23 @@ def steps():
             (Path(directory)/f'Practice {i:02}.nmsprefab').write_text(json.dumps(data))
         addon.refresh_prefab_catalogue()
         parts = yield from show('parts')
+        # A held opening click used to confirm the native name dialog with an
+        # empty string before the user could type. Confirm it separately.
+        _, bounds = leaf(parts, identifier='object.nms_save_as_preset')
+        left, bottom, width, height = parts.rect(bounds)
+        pos = dict(x=round(side.x+left+width/2), y=round(side.y+bottom+height/2))
+        with patch.object(addon.BUILDER, 'save_preset_to_file') as save_prefab:
+            win.event_simulate(type='MOUSEMOVE', value='NOTHING', **pos)
+            yield .1
+            win.event_simulate(type='LEFTMOUSE', value='PRESS', **pos)
+            yield .5
+            win.event_simulate(type='LEFTMOUSE', value='RELEASE', **pos)
+            yield .3
+            save_prefab.assert_not_called()
+            win.event_simulate(type='RET', value='PRESS', **pos)
+            win.event_simulate(type='RET', value='RELEASE', **pos)
+            yield .3
+            save_prefab.assert_called_once()
         yield from press(parts,key='reverse_order')
         assert leaf(parts,identifier='object.list_build_operator')[0].options['text']=='Practice 11'
         yield from press(parts,key='reverse_order')
@@ -193,6 +211,7 @@ def steps():
         preset.PRESET_PATH = original_preset_path
         addon.refresh_prefab_catalogue()
 
+    ctx.scene.bbe_cable_distance_mode = 'NORMAL'
     logic = yield from show('cables')
     help_node,help_g=leaf(logic,identifier='bbe.function_help')
     last_tile = [g for n,g in logic.leaves if n.options.get('tile')][-1]

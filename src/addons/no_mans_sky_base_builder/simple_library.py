@@ -3,10 +3,16 @@ from pathlib import Path
 import bpy
 
 ROOT = Path(__file__).resolve().parent / "models-simple"
+HAB_REVISIONS = {prefix + variant: 'hab-closed-simple-20261203'
+                 for prefix in ('B_HAB_', 'B_HAB1_') for variant in 'ABC'}
 
 
 def load_mesh(object_id):
     path = ROOT / (object_id + ".blend")
+    if object_id in HAB_REVISIONS:
+        # The legacy FBX is only the room skeleton. These bundled native LOD
+        # assemblies include the walls and decks and match the opening masks.
+        path = ROOT.parent / 'resources/hab_simple_openings' / (object_id + '.blend')
     if not path.is_file():
         return None
     with bpy.data.libraries.load(str(path), link=False) as (source, target):

@@ -32,7 +32,8 @@ b=builder.add_part('B_COK_C1',user_data=0,build_rigs=False).object
 mat.recolour([b],colour_index=2)
 assert a.data is b.data and a['UserData']!=b['UserData']
 # Cached placements must not run library indexing or scene-wide cleanup.
-with patch.object(builder,'get_asset_index',side_effect=AssertionError('cached index scan')):
+# Corrected cockpits check their source against the cached index. A disk rescan is unnecessary.
+with patch.object(builder.os,'listdir',side_effect=AssertionError('cached index scan')):
     assert builder.load_high_res_mesh('B_COK_C1') is a.data
 with patch.object(mat,'_plan_image_dedupe',side_effect=AssertionError('unnecessary cleanup')):
     assert builder.add_part('B_COK_C1',user_data=0,build_rigs=False)

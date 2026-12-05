@@ -26,14 +26,14 @@ class BBE_OT_backup_settings(bpy.types.Operator):
     retention_input: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     def backup_location(self, context):
-        return str(backup_policy.root_directory(self.folder.strip()))
+        return str(backup_policy.configured_directory(self.folder.strip()))
 
     def invoke(self, context, event):
         prefs = context.preferences.addons[ADDON_ID].preferences
         self.folder = prefs.nms_backup_folder_path
         self.retention = prefs.nms_backup_retention
         self.retention_input = str(self.retention)
-        self._default_folder = str(backup_policy.root_directory(''))
+        self._default_folder = str(backup_policy.configured_directory(''))
         self._original_folder = self.folder.strip()
         from ..build_editors import BackupFolderEditor, open_editor
         return open_editor(self, context, event, BackupFolderEditor, 520, 'Save settings')

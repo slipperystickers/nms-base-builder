@@ -24,7 +24,7 @@ MAX_NEW_PARTS = 4096
 @lru_cache(maxsize=256)
 def scene_steps(scene):
     filename = scene.rsplit("/", 1)[-1]
-    if "/basicparts/" not in scene or not any(word in filename for word in ("wall", "floor", "roof")):
+    if "/basicparts/" not in scene or not any(word in filename for word in ("wall", "floor", "roof", "garagedoor")):
         return ()
     sockets = {s[1]: s for s in base_snapping._scene_sockets(scene)}
     found = {}

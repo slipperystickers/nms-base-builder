@@ -28,8 +28,8 @@ def settings():
     return prefs.nms_backup_folder_path.strip(), prefs.nms_backup_retention
 
 
-def root_directory(backup_root=None):
-    """Shared root for project recovery and NMS save backup subfolders."""
+def configured_directory(backup_root=None):
+    """Format the selected folder for display without accessing the filesystem."""
     configured = settings()[0] if backup_root is None else str(backup_root).strip()
     if configured:
         try:
@@ -37,8 +37,13 @@ def root_directory(backup_root=None):
             configured = bpy.path.abspath(configured)
         except ImportError:
             pass
-        return Path(configured).expanduser().resolve()
-    return (Path.home() / 'NoMansSkyBaseBuilder' / 'Backups').resolve()
+        return Path(configured).expanduser().absolute()
+    return Path.home() / 'NoMansSkyBaseBuilder' / 'Backups'
+
+
+def root_directory(backup_root=None):
+    """Resolve the shared root for project recovery and NMS save backup operations."""
+    return configured_directory(backup_root).resolve()
 
 
 def _slot(path):

@@ -1,7 +1,18 @@
+# Base Builder Extended 18.3.6
+
+- **Electrical circuits.** Place logic gates, timers, counters, scoreboards and an adjustable step sequencer from the Logic menu. Test circuits in Blender with switches, lights and animated doors.
+- **Cable lengths.** Choose Normal or Collision Safe Distances on the first cable in a build. Collision Safe splits runs at 9.9 m and uses upright short-range teleporter pairs for teleport relays. Change modes from Logic.
+- **Shape Studio sculpting.** Reshape generated shells with brushes and adjust local detail. Curve assemblies also have improvements to moving, mirroring and ungrouping their parts.
+- **Seated characters.** Pick a character for the Upholstered Chair or place one independently from Character References → Seated in Chair. All seven styles have Simple and Detailed versions.
+- **Ship Management.** Copy a ship’s technology layout to another ship and inspect technology rolls in the offline browser. Review the destination before saving.
+- **Large builds.** Cached part placement skips duplicate cleanup. When a Detailed asset adds duplicate images, BBE removes unused copies and limits shader checks to owners of live copies. Edited shader groups are preserved.
+- **Preferences.** Opening or redrawing BBE settings no longer repeatedly resolves the backup folder on disk, which is especially helpful for slow or network drives.
+
 # Base Builder Extended 18.3.5
 
 ## Changes since 18.3.4
 
+- **Copy a ship's technology layout.** In Ship Management's Technology tab, use Copy All, select another ship, and Paste All Technology. Review both ship names before replacing the destination's technology, unlocked cells and hyperslots. Exact module rolls and saved item state are retained; cargo, ship identity, class and base stats stay unchanged. Changes remain in the draft until Save Changes. Validated with synthetic data and Blender UI checks; in-game validation remains outstanding.
 - **Faster Save Manager imports.** A 2,979-part base with 646 cables loaded in 4.7–5.2 seconds with Simple proxies, down from 20.4–25.8 seconds in local Blender 5.1.2 tests. Switching from that base to a 1,237-part Corvette with Detailed proxies went from 33–40 seconds to about 20 seconds. Timings cover scene import and exclude the first shaded frame.
 - **Update Current Build.** Use the I/O menu to compare an open Blender project with a full build from the game. Review the changes before applying them. BBE groups new, moved and edited parts under **Added in Game** and archives missing parts under **Deleted in Game**.
 - **Station references from the system address.** Save Manager, full station files and clipboard imports can use the galactic address to select the station exterior and hull colours. Material Preview adds game textures inside and out. Manual references remain available for builds without a usable address.

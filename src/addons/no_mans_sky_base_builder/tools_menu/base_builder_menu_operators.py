@@ -204,6 +204,10 @@ def _switch_scene_proxies_with_progress(context, target_high_res, progress):
             pilots, pilot_missing = pilot_reference.sync_scene_quality(context.scene, target_high_res)
             parts += pilots
             missing += pilot_missing
+            from .. import chair_reference
+            chairs, chair_missing = chair_reference.sync_scene_quality(context.scene, target_high_res)
+            parts += chairs
+            missing += chair_missing
             from .. import character_references
             references, reference_missing = character_references.sync_scene_quality(context.scene, target_high_res)
             parts += references

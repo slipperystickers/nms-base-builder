@@ -1,0 +1,38 @@
+Ship technology bonus reference
+==============================
+
+Offline numerical reference generated 2026-12-03.
+
+Game technology definitions and computed seed values:
+NMSE by vectorcmdr and contributors, commit
+797afe194231fe8635d7f8fc7b2a0ca14ee762bd
+https://github.com/vectorcmdr/NMSE
+The external reference generator used NMSE's ProcTechLogic, ProcTechData and
+PRNG under AGPL-3.0. These tools were run separately to produce numeric data;
+their source or executable code is not incorporated into this add-on.
+Original game data and game content belong to Hello Games.
+Fixed cosmetic bonuses missing from that export were read from the local
+unmodified NMS_REALITY_GCTECHNOLOGYTABLE.MXML game table.
+
+Independent verification data: Pi by zencq (CC BY 4.0).
+https://github.com/zencq/Pi
+https://creativecommons.org/licenses/by/4.0/
+Pi data is used as an independent test reference, not bundled in this archive.
+
+Format: ZIP with index.json and per-template little-endian float32 tables.
+Each table has 100000 rows ordered by decimal seed 00000 through 99999;
+columns follow the template's stats list. NaN means that stat was not rolled.
+Identical tables are shared through the index's table field. No game save
+information is included. The reference covers 105 installed procedural
+upgrade templates plus 89 fixed technologies, including Corvette modules.
+Generic A_* uninstalled living-ship module placeholders have no installed
+upgrade reference and are reported as unavailable, as are unknown/modded IDs.
+
+These are module/base values, before supercharged-slot, adjacency, ship base
+rolls and difficulty effects. The UI uses two decimal places for percentage
+bonuses to distinguish seeds that the game's whole-percent display rounds
+into the same number. Fuel usage and cooldown are shown as reductions
+(negative values), rather than positive efficiency percentages. Hidden base
+manoeuvrability effects are also included. This is not a ship-total/DPS
+simulator. A game update that changes procedural tables requires rebuilding
+this reference. Automated comparisons do not replace in-game verification.

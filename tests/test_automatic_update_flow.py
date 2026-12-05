@@ -25,7 +25,16 @@ class UpdateFlow(unittest.TestCase):
                             timers=NS(register=Mock(), is_registered=Mock(return_value=False), unregister=Mock())),
                       context=NS(mode='OBJECT', window_manager=NS(is_interface_locked=False, windows=[self.window],
                                                                  event_timer_add=Mock(), event_timer_remove=Mock())))
-        p = patch.dict(sys.modules, bpy=self.bpy)
+        repo = NS(module='test', name='Test', directory=self.session.name, enabled=True)
+        self.bpy.context.preferences = NS(extensions=NS(repos=[repo]))
+        lock = Mock()
+        lock.acquire.return_value = lock.release.return_value = {repo.directory: None}
+        p = patch.dict(sys.modules, {
+            'bpy': self.bpy,
+            'addon_utils': NS(check=Mock(return_value=(True, True))),
+            'bl_pkg': NS(cookie_from_session=Mock(return_value=self.session.name)),
+            'bl_pkg.bl_extension_utils': NS(RepoLock=Mock(return_value=lock)),
+        })
         p.start(); self.addCleanup(p.stop)
         self.client = NS(busy=False, downloaded=None, settings={'auto_check':True},
                          result={'available':True, 'version':'18.2.39'}, product='bbe', start=Mock())
@@ -152,7 +161,7 @@ class UpdateFlow(unittest.TestCase):
                 with zipfile.ZipFile(path) as z:
                     (installed/'blender_manifest.toml').write_bytes(z.read('blender_manifest.toml'))
                 self.u.install(str(path), package)
-                self.bpy.ops.wm.save_userpref.assert_called_once()
+                self.bpy.ops.wm.save_userpref.assert_not_called()
 
     def test_missing_cookie_stops_before_blender_disables_addon(self):
         self.bpy.app.tempdir = str(Path(self.session.name)/'missing-session')

@@ -327,6 +327,34 @@ def unlock(inv, tech=False):
     inv['ValidSlotIndices'] = [{'X': x, 'Y': y} for y in range(inv['Height']) for x in range(10)]
 
 
+TECHNOLOGY_LAYOUT_FIELDS = ('Slots', 'ValidSlotIndices', 'SpecialSlots',
+                            'Width', 'Height', 'NumSlotsFromTech')
+
+
+def copy_technology_layout(inv):
+    """Detached layout snapshot, including complete module records and rolls."""
+    if not all(field in inv for field in ('Slots', 'ValidSlotIndices', 'Width', 'Height')):
+        raise ValueError('Incomplete technology layout')
+    validate_inventory(inv)
+    if any(item.get('Type', {}).get('InventoryType') != 'Technology'
+           for item in inv.get('Slots', [])):
+        raise ValueError('The technology inventory contains a non-technology item')
+    layout = {field: copy.deepcopy(inv[field]) for field in TECHNOLOGY_LAYOUT_FIELDS
+              if field in inv}
+    layout.setdefault('SpecialSlots', [])
+    layout.setdefault('NumSlotsFromTech', 0)
+    return layout
+
+
+def paste_technology_layout(destination, layout):
+    """Replace technology contents/layout while retaining ship class/base stats."""
+    validate_inventory(destination)
+    replacement = copy.deepcopy(destination)
+    replacement.update(copy_technology_layout(layout))
+    validate_inventory(replacement)
+    return replacement
+
+
 def move_item(inv, start, end):
     if start == end:
         return
