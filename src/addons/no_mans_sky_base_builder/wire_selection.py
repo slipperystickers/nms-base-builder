@@ -204,6 +204,8 @@ def refresh_selection(scene=None, _depsgraph=None):
         if not _rigs:
             return
         selected = set(context.selected_objects or ()) if object_mode else set()
+        # Blender can leave a null selection entry while deleting a cable rig.
+        selected.discard(None)
         _include_controls(layer, selected)
         for obj, start, end in _rigs:
             try:

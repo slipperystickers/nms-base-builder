@@ -1,5 +1,6 @@
 """Legacy skeleton repair, fresh placements and custom-mesh preservation."""
 import sys
+import time
 from pathlib import Path
 import bpy
 bpy.context.preferences.use_preferences_save = False
@@ -10,6 +11,11 @@ b = module('builder_v2')
 h = module('hab_windows')
 repair = module('hab_proxy_repair')
 simple = module('simple_library')
+# An already-installed add-on receives load_post before the test script starts.
+deadline = time.monotonic() + 5
+while not h.undo_guard.history_ready():
+    assert time.monotonic() < deadline, 'Habitat preview did not resume after file load'
+    time.sleep(.05)
 results = []
 for pid in repair.LEGACY:
     objects = set(bpy.data.objects)
@@ -36,6 +42,7 @@ for pid in repair.LEGACY:
     obj['ObjectID'] = pid
     obj['UserData'] = 0
     obj.location = (12, 34, 56)
+    bpy.context.view_layer.update()
     before = obj.matrix_world.copy()
     h.refresh(bpy.context.scene, force=True)
     assert obj.data == fixed and obj.matrix_world == before

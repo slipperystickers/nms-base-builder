@@ -1,7 +1,7 @@
-# Base Builder Extended 18.3.6
+# Base Builder Extended 18.3.7
 
 - **Electrical circuits.** Place logic gates, timers, counters, scoreboards and an adjustable step sequencer from the Logic menu. Test circuits in Blender with switches, lights and animated doors.
-- **Cable lengths.** Choose Normal or Collision Safe Distances on the first cable in a build. Collision Safe splits runs at 9.9 m and uses upright short-range teleporter pairs for teleport relays. Change modes from Logic.
+- **Cable lengths.** Choose Normal or Collision Safe Distances on the first cable in a build. Collision Safe splits runs at 9.9 m and uses upright short-range teleporter pairs for teleport relays. Change modes from Logic. Wire deletion also handles empty selection entries during cleanup.
 - **Shape Studio sculpting.** Reshape generated shells with brushes and adjust local detail. Curve assemblies also have improvements to moving, mirroring and ungrouping their parts.
 - **Seated characters.** Pick a character for the Upholstered Chair or place one independently from Character References → Seated in Chair. All seven styles have Simple and Detailed versions.
 - **Ship Management.** Copy a ship’s technology layout to another ship and inspect technology rolls in the offline browser. Review the destination before saving.
