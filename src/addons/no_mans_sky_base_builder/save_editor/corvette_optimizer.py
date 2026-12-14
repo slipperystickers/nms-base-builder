@@ -700,15 +700,20 @@ class BBE_OT_optimizer_export(bpy.types.Operator):
     bl_idname = 'bbe.optimizer_export'
     bl_translation_context = "BBEExtendedInterface"
     bl_label = 'Optimize & Export to Save'
+    scale_reviewed: bpy.props.BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
     bl_description = 'Back up the save and immediately write the optimized scene to the selected Corvette. Choose a destination if no Corvette is selected'
     pinned: bpy.props.BoolProperty(default=False, options={'HIDDEN'})
     expected_signature: bpy.props.StringProperty(default='', options={'HIDDEN'})
 
     def invoke(self, context, event):
-        if not self.pinned:
-            if context.scene.nms_save_data.has_selected_base():
-                return self.execute(context)
+        if not self.pinned and not context.scene.nms_save_data.has_selected_base():
             return bpy.ops.bbe.corvette_export('INVOKE_DEFAULT', optimized=True)
+        from ..export_scale import before_export
+        review = before_export(self, context)
+        if review is not None:
+            return review
+        if not self.pinned:
+            return self.execute(context)
         try:
             with progress_ui.Activity('Preparing optimized export') as progress:
                 progress.update(.05, 'Collecting scene parts')

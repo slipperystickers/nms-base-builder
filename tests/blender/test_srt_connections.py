@@ -6,7 +6,7 @@ from pathlib import Path
 import bpy
 from mathutils import Matrix, Vector
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_support import addon, module, report
+from test_support import QA, addon, module, report
 
 c = module('cable_connections')
 t = module('cable_targets')
@@ -47,10 +47,10 @@ for file in native.rglob('*miniportal.scene.MXML'):
     near([float(tr.find(f"Property[@name='Trans{x}']").get('value')) for x in 'XYZ'], (0,1.593752,-.889160), 1e-6)
 
 select(a,b)
-for stored, expected in enumerate(('POWER','TELEPORT','BYTEBEAT','PIPE')):
+for stored, expected in enumerate(('POWER','TELEPORT','BYTEBEAT','POWER','POWER')):
     bpy.context.scene.nms_main['line_switch']=stored
     assert bpy.context.scene.nms_main.line_switch == expected
-bpy.context.scene.nms_main.line_switch = 'AUTO'
+bpy.context.scene.nms_main.line_switch = 'TELEPORT'
 assert addon.get_line_type_from_enum(bpy.context) == c.TELEPORT
 assert bpy.ops.object.nms_connect() == {'FINISHED'}
 tele = next(o for o in bpy.context.scene.objects if o.get('ObjectID') == c.TELEPORT)
@@ -144,7 +144,7 @@ payload=builder.serialise()
 assert all(row['ObjectID'] != '^POWER_CONTROL' for row in payload['Objects'])
 assert sum(row['ObjectID'] == '^U_PORTALLINE' for row in payload['Objects']) == 2
 assert sum(row['ObjectID'] == '^U_POWERLINE' for row in payload['Objects']) == 1
-out=Path(r'C:\Users\kengo\OneDrive\Desktop\NMS\outputs\srt-connections-20261103')
+out = QA
 (out/'connection-export.json').write_text(json.dumps(payload,indent=2))
 bpy.ops.wm.save_as_mainfile(filepath=str(out/'SRT-connection-test.blend'))
 
@@ -182,11 +182,11 @@ for kind in c.KINDS:
 builder.optimise_control_points()
 assert set(c.endpoints(loose[0])).isdisjoint(c.endpoints(loose[1]))
 
-# Auto-connect does not inject an electrical cable into Corvette teleporters.
+# Connecting with the teleport type does not inject an electrical cable into Corvette teleporters.
 cv1=new('U_MINIPORTAL_CV',(30,0,0)); cv2=new('U_MINIPORTAL_CV',(34,0,0))
 select(cv1,cv2)
 old_power=sum(o.get('ObjectID')==c.POWER for o in bpy.context.scene.objects)
-bpy.context.scene.nms_main.line_switch='AUTO'
+bpy.context.scene.nms_main.line_switch='TELEPORT'
 assert bpy.ops.object.nms_connect()=={'FINISHED'}
 assert sum(o.get('ObjectID')==c.POWER for o in bpy.context.scene.objects)==old_power
 

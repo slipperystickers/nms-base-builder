@@ -331,7 +331,8 @@ def worker(folder):
         if request['action']=='check':outcome={'release':release}
         else:
             # Revalidate the feed; a tampered local request cannot supply a URL.
-            if not release.get('available') or release['asset']['name']!=request['asset']['name']:
+            if (not release.get('available') or release['asset']['name'] != request['asset']['name']
+                    or release['asset']['digest'] != request['asset']['digest']):
                 raise ValueError('The release changed. Check again before downloading.')
             path=download_release(release,request['destination'],staging_token=request['token'],
                 progress=progress)

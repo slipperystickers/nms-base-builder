@@ -37,9 +37,32 @@ class UpdateFlow(unittest.TestCase):
         })
         p.start(); self.addCleanup(p.stop)
         self.client = NS(busy=False, downloaded=None, settings={'auto_check':True},
-                         result={'available':True, 'version':'18.2.39'}, product='bbe', start=Mock())
+                         result={'available':True, 'version':'18.2.39', 'asset':{'digest':'sha256:test'}}, product='bbe', start=Mock())
 
-    def test_checked_downloads_once(self):
+        self.client.approved_release = self.u.release_key(self.client)
+
+    def test_auto_check_never_downloads_or_installs_without_release_approval(self):
+        self.client.approved_release = None
+        self.u.advance(self.client, 'bbe')
+        self.client.downloaded = 'verified.zip'
+        self.u.advance(self.client, 'bbe')
+        self.client.start.assert_not_called()
+        self.bpy.app.timers.register.assert_not_called()
+
+    def test_restart_approval_expires_before_install_callback(self):
+        self.bpy.data = NS(is_dirty=False)
+        self.client.restart_deadline = float('inf')
+        self.client.downloaded = 'verified.zip'
+        with patch.object(self.u, 'validate_archive', return_value='verified.zip'), patch.object(self.u, 'install') as install:
+            self.u.advance(self.client, 'bbe')
+            self.bpy.data.is_dirty = True
+            self.bpy.app.timers.register.call_args.args[0]()
+            install.assert_not_called()
+            self.assertIsNone(self.client.approved_release)
+            self.assertIsNone(self.u._pending)
+
+    def test_other_product_checked_downloads_once(self):
+        self.client.product = 'nmscribe'
         self.u.advance(self.client, 'bbe')
         self.u.advance(self.client, 'bbe')
         self.client.start.assert_called_once_with('download')

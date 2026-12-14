@@ -218,9 +218,13 @@ def game_running():
                for row in csv.reader(result.stdout.splitlines()))
 
 
+class GameRunningError(RuntimeError):
+    pass
+
+
 def require_game_closed():
     if game_running():
-        raise RuntimeError('No Man’s Sky is running. Close the game before opening the raw save editor.')
+        raise GameRunningError('No Man’s Sky is running. Close the game before opening the raw save editor.')
 
 
 def strict_json(text):

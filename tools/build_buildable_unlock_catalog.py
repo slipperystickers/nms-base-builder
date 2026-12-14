@@ -92,6 +92,26 @@ def build(native):
                 for row in table('unlockableplatformrewards')[0]]
     unlock_tree_ids = {p.get('value') for p in table('unlockableitemtrees').iter('Property') if p.get('name') == 'Unlockable'}
 
+    # Some native rewards explicitly teach recipes outside the research trees.
+    # Follow only the recipe payload, never the display ID or an inventory grant.
+    product_recipes, tech_recipes = set(), set()
+    reward_fields = {
+        'GcRewardSpecificProductRecipe': (product_recipes, 'ID'),
+        'GcRewardSpecificProductRecipeFromList': (product_recipes, 'ProductList'),
+        'GcRewardMultiSpecificProductRecipes': (product_recipes, 'ProductIds'),
+        'GcRewardSpecificTech': (tech_recipes, 'TechId'),
+        'GcRewardSpecificTechFromList': (tech_recipes, 'TechList'),
+        'GcRewardMultiSpecificTechRecipes': (tech_recipes, 'TechIds'),
+    }
+    for source in ('rewardtable', 'expeditionrewardtable'):
+        for node in table(source).iter('Property'):
+            rule = reward_fields.get(node.get('name'))
+            if rule:
+                ids, key = rule
+                for entry in node.iter('Property'):
+                    if entry.get('name') == key and entry.get('value'):
+                        ids.add(entry.get('value'))
+
     product_types = {'BuildingPart': 'Base Parts', 'CustomisationPart': 'Appearance',
                      'Curiosity': 'Collectibles', 'Emote': 'Emotes',
                      'Consumable': 'Consumables', 'Tradeable': 'Items',
@@ -121,7 +141,7 @@ def build(native):
             return 'Space Station / ' + label
         return 'Construction / ' + label
 
-    selected = set(objects)
+    selected = set(objects) | (product_recipes & products.keys())
     selected.update(identifier for identifier, row in products.items()
                     if nested(row, 'Type', 'ProductCategory') == 'BuildingPart')
     selected.update(identifier for identifier, row in products.items()
@@ -143,7 +163,8 @@ def build(native):
             title = name(icon_product, '')
         if not title:
             title = UNTRANSLATED_NAMES.get(value(product, 'NameLower'), identifier.replace('_', ' ').title())
-        learnable = product is not None and (value(product, 'IsCraftable') == 'true' or target in unlock_tree_ids)
+        learnable = product is not None and (
+            value(product, 'IsCraftable') == 'true' or target in unlock_tree_ids or target in product_recipes)
         row = dict(id=target, name=title, kind='Product', category=category(obj, product, target),
                    object_ids=[identifier] if obj is not None else [],
                    unlock_field='KnownProducts' if learnable else None, tags=[])
@@ -237,7 +258,7 @@ def build(native):
     for product in table('nms_reality_gctechnologytable')[0]:
         identifier = value(product, 'ID')
         # Broken slots, procedural upgrades and repair placeholders are not blueprints.
-        if value(product, 'Teach') != 'true' and identifier not in unlock_tree_ids:
+        if value(product, 'Teach') != 'true' and identifier not in unlock_tree_ids and identifier not in tech_recipes:
             continue
         group = nested(product, 'Category', 'TechnologyCategory')
         items.append(dict(id=identifier, name=name(product, identifier), kind='Technology',

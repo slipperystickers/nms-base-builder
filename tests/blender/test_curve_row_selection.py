@@ -3,10 +3,12 @@ import sys, bpy
 from mathutils import Vector
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from test_support import module
+from curve_test_support import finish_curve_load
 curve = module('utils.curve')
 tools = module('curve_tools')
 studio = module('curve_studio')
 ctx = bpy.context
+finish_curve_load()
 ctx.scene.nms_main.new_file()
 guide = tools.new_curve(ctx, 'ARC')
 guide.rotation_euler = (.7,-.3,.21)
@@ -63,6 +65,7 @@ with TemporaryDirectory() as temporary:
     filename=str(Path(temporary)/'row.blend')
     bpy.ops.wm.save_as_mainfile(filepath=filename)
     bpy.ops.wm.open_mainfile(filepath=filename)
+    finish_curve_load()
     layer=ctx.view_layer
     layer.update()
     guide=ctx.scene.objects[name]

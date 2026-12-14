@@ -1,5 +1,5 @@
 from .. import curve_links
-from ..utils import mirror_utils
+from ..utils import mirror_utils, curve_pivot, curve_utils
 import bpy
 import os
 import uuid
@@ -90,6 +90,14 @@ class BuildTool(bpy.types.PropertyGroup):
         
         followers = curve.selected_followers_with_guide(selected_objects)
         selected_objects = [obj for obj in selected_objects if obj not in followers]
+        assemblies = []
+        if objects_to_mirror is None and not change_orientation:
+            from .. import shape_copies
+            try:
+                assemblies, selected_objects = shape_copies.partition(selected_objects)
+            except ValueError as error:
+                ShowMessageBox(message=str(error), title="Mirror")
+                return []
         hierarchy_data = {}
         hierarchy_results = []
         if objects_to_mirror is None and not auto_duplicate:
@@ -109,6 +117,11 @@ class BuildTool(bpy.types.PropertyGroup):
 
         # Get Selected item.
         new_items = []
+        for root, pieces in assemblies:
+            if auto_duplicate:
+                root, pieces = shape_copies.clone(root, pieces)
+            shape_copies.mirror(root, pieces, axis, center, BUILDER, nice_name_dictionary)
+            new_items.extend([*pieces, root])
         for target in selected_objects:
             target_key = target.as_pointer()
             result_start = len(new_items)
@@ -122,11 +135,14 @@ class BuildTool(bpy.types.PropertyGroup):
                 
                 if auto_duplicate and not change_orientation:
                     new_item = blend_utils.duplicate_part(target)
+                    if objects_to_mirror is None:
+                        shape_copies.detach_partial(new_item)
                 else :
                     new_item = target
                 
                 # If mirror part exist for an object, like for a corvette part,
                 mirror_part_exist =  mirror_id in nice_name_dictionary.keys()
+                source_world = curve_pivot.canonical_matrix(new_item, new_item.matrix_world)
                 if mirror_part_exist:
                     # mirror_part owns the mesh policy now - it either points the
                     # object at the twin's own library mesh, which is meant to be
@@ -138,14 +154,14 @@ class BuildTool(bpy.types.PropertyGroup):
                     old_world = new_item.matrix_world.copy()
                     mirrored_matrix_world = mirror_utils.mirror_matrix_world_universal(
                         object_id, 
-                        new_item.matrix_world.copy(), 
+                        source_world,
                         axis,center, 
                         mirror_part_exist = mirror_part_exist
                     )
                     if object_id == 'BASE_BUBPIPE':
                         from .. import bubble_preview
                         bubble_preview.mirror_openings(new_item, old_world, mirrored_matrix_world, axis)
-                    new_item.matrix_world = mirrored_matrix_world
+                    new_item.matrix_world = curve_pivot.centered_matrix(new_item, mirrored_matrix_world)
                 else :
                     mirrored_matrix_world = mirror_utils.change_orientation(object_id,new_item.matrix_world.copy(), axis, mirror_part_exist)
                     new_item.matrix_world = mirrored_matrix_world
@@ -155,6 +171,16 @@ class BuildTool(bpy.types.PropertyGroup):
                 else:
                     new_items.append(new_item)
                    
+            # A bare guide needs its spline reflected as well as its object frame.
+            elif target.type == 'CURVE' and center is not None and not change_orientation and not curve_links.has_followers(target):
+                guide = blend_utils.duplicate_part(target) if auto_duplicate else target
+                if auto_duplicate:
+                    for key in ('bbe_curve_id', 'CurveID'):
+                        if key in guide:
+                            guide[key] = str(uuid.uuid4())
+                curve_utils.mirror_curve(guide, axis, center)
+                new_items.append(guide)
+
             # mirror if object is a custom nms curve
             elif curve.is_bezier_or_nurbs_path(target) and curve_links.has_followers(target):
                 
@@ -403,8 +429,12 @@ class BuildTool(bpy.types.PropertyGroup):
             )
             return
 
-        # Get Selected item.
-        #target = blend_utils.get_current_selection()
+        from .. import shape_copies
+        try:
+            assemblies, selected_objects = shape_copies.partition(selected_objects)
+        except ValueError as error:
+            ShowMessageBox(message=str(error), title="Duplicate")
+            return []
         duplicates = []
         followers = curve.selected_followers_with_guide(selected_objects)
         for target in selected_objects:
@@ -447,6 +477,9 @@ class BuildTool(bpy.types.PropertyGroup):
                     target = BUILDER.get_builder_object_from_bpy_object(target)
                     new_item.snap_to(target)
                     
+        for root, pieces in assemblies:
+            copy, parts = shape_copies.clone(root, pieces)
+            duplicates.extend([*parts, copy])
         return duplicates
         
         

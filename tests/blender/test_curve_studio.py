@@ -83,6 +83,23 @@ for kind,_,_ in c.SHAPES:
   icons.icon_id(kind,bpy.context)
   assert max(list(icons._collection[kind].icon_pixels_float)[3::4])>0
 ui.wcol_box.inner=before_color
-path=QA/'curve-studio.blend';bpy.ops.wm.save_as_mainfile(filepath=str(path));bpy.ops.wm.open_mainfile(filepath=str(path))
+# Older BBE files and standalone files use the same link keys. Only the
+# BBE-authored array should change ownership when the project is saved.
+links = module('curve_links')
+o['CurveID'] = o.pop(links.GUIDE)
+o['has_linked_objects'] = o.pop(links.LINKED)
+for child in curve.get_all_curve_children(o):
+    child['curve_parent'] = child.pop(links.PARENT)
+native = bpy.data.objects.new('Standalone guide', o.data.copy())
+native.use_fake_user = True
+native['CurveID'] = 'standalone-test'
+native['has_linked_objects'] = True
+path = QA/'curve-studio.blend'
+bpy.ops.wm.save_as_mainfile(filepath=str(path))
+assert 'CurveID' not in o and 'has_linked_objects' not in o
+assert native['CurveID'] == 'standalone-test' and links.GUIDE not in native
+assert all(child.get(links.PARENT) == o.name and 'curve_parent' not in child
+           for child in curve.get_all_curve_children(o))
+bpy.ops.wm.open_mainfile(filepath=str(path))
 assert len(curve.get_all_curve_children(bpy.context.active_object))==8
 report('curve_studio',dict(status='passed',tilted_face=True,flower_orientation=True,spacing=True,child_size=True,world_local_centers=True,move_rotate_scale=True,exact_quantity=True,scale_persistence=True,theme=True,icons=8))

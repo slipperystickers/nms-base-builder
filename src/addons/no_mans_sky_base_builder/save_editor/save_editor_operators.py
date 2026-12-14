@@ -135,6 +135,7 @@ class ExportBaseToSave(bpy.types.Operator):
     bl_idname = "object.nms_export_base_to_save"
     bl_translation_context = "BBEExtendedInterface"
     bl_label = "Export data to save file"
+    scale_reviewed: bpy.props.BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
     bl_description = "Export base to save_file"
 
     @classmethod
@@ -147,6 +148,10 @@ class ExportBaseToSave(bpy.types.Operator):
         selected = data.get_current_base_identifiers()
         if selected and selected.base_type == save_editor_utils.BaseType.CORVETTE:
             return bpy.ops.bbe.corvette_export('INVOKE_DEFAULT')
+        from ..export_scale import before_export
+        review = before_export(self, context)
+        if review is not None:
+            return review
         if build_metadata.save_owner(context.scene.nms_base_tool) is not None:
             self._metadata_signature = build_metadata.save_target_signature(context)
             return context.window_manager.invoke_props_dialog(self, width=570, confirm_text='Export to Save')

@@ -9,6 +9,7 @@ import tempfile
 import types
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 ADDON = Path(__file__).resolve().parents[1] / 'src/addons/no_mans_sky_base_builder'
 PACKAGE = '_unlock_test_addon'
@@ -44,16 +45,206 @@ def obfuscate(value):
 
 
 class DraftTests(unittest.TestCase):
+    def test_native_preview_coverage_and_exact_reward_target(self):
+        previews = importlib.import_module(editor.__name__ + '.unlock_previews')
+        catalogue = core.load_catalogue()
+        by_key = {core.item_key(item): item for item in catalogue['items']}
+        self.assertIn('NPCFARMTERM', previews.asset_ids(by_key['Product:NPCFARMTERM']))
+        self.assertEqual(previews.asset_ids(by_key['Twitch Reward:TWITCH_059']), ('BOBBLE_NULL',))
+        self.assertEqual(previews.asset_ids(by_key['Title:T_EXPD14']), ())
+        index = previews._index()
+        self.assertTrue(set(index) <= by_key.keys())
+        self.assertIn('Product:BIG_COK1X2_B', index)
+        self.assertIn('Technology:HYPERDRIVE', index)
+        with ZipFile(previews.ARCHIVE) as art:
+            for name in set(index.values()):
+                self.assertEqual(art.getinfo(name).file_size, 64 * 64 * 4)
+
+    def test_progression_plans_use_each_points_mission_version_and_keep_other_state(self):
+        catalogue = core.load_catalogue()
+        roots = {}
+        identifiers = [core.item_key(row) for row in catalogue['items'] if row['kind'] == 'Progression']
+        for index, version in enumerate((30, 41)):
+            root = fixture()
+            state = core.player(root, 'Main')
+            ids = [name for rule in core.quest_progression.RULES.values() for name in rule.get('missions', {})]
+            state.update(HasDiscoveredPurpleSystems=False, BuildersKnown=False, KnownPortalRunes=1 << 20,
+                         MissionVersion=version, CurrentMissionID='^OTHER',
+                         NPCWorkers=[{'HiredWorker': True, 'Seed': i} for i in range(5)],
+                         MissionProgress=[dict(Mission='^'+name, Progress=-1, Seed=17, Data=42,
+                                               Participants=[{'Preserved': True}]) for name in ids])
+            state['MissionProgress'][0]['Progress'] = 2147483647
+            roots[f'save{9+index}.hg'] = obfuscate(root) if index else root
+        originals = copy.deepcopy(roots)
+        plan = core.make_plan(roots, 'Main', identifiers, catalogue)
+        core.validate_plan(roots, plan, catalogue)
+        self.assertFalse(plan['account_changed'])
+        for path, root in plan['roots'].items():
+            before = core.player(roots[path], 'Main')
+            state = core.player(root, 'Main')
+            self.assertEqual(core.get(state, 'KnownPortalRunes'), (1 << 20) | 65535)
+            self.assertIs(core.get(state, 'HasDiscoveredPurpleSystems'), True)
+            self.assertIs(core.get(state, 'BuildersKnown'), True)
+            self.assertEqual(core.get(root, 'ExpeditionContext'), core.get(roots[path], 'ExpeditionContext'))
+            self.assertEqual(core.get(state, 'CurrentMissionID'), '^OTHER')
+            self.assertEqual(core.get(state, 'Inventory'), core.get(before, 'Inventory'))
+            self.assertEqual(core.get(state, 'NPCWorkers'), core.get(before, 'NPCWorkers'))
+            self.assertIn('^HDRIVEBOOST4', core.get(state, 'KnownTech'))
+            self.assertIn('^SPEC_DIVEHELMET', core.get(state, 'KnownSpecials'))
+            self.assertIn('^MOONPOOL', core.get(state, 'KnownProducts'))
+            missions = core.get(state, 'MissionProgress')
+            stages = {core.get(m, 'Mission'):core.get(m, 'Progress') for m in missions}
+            self.assertEqual(stages['^PURPM2'], 20 if path == 'save9.hg' else 23)
+            self.assertEqual(stages['^ROBOMISS_2'], 58 if path == 'save9.hg' else 62)
+            self.assertEqual(stages['^WATERSTORY5'], 38)
+            self.assertEqual(core.get(missions[0], 'Progress'), 2147483647)
+            for new, old in zip(missions, core.get(before, 'MissionProgress')):
+                self.assertEqual(new, {**old, core.key(new,'Progress'):core.get(new,'Progress')})
+        repeated = core.make_plan(plan['roots'], 'Main', identifiers, catalogue)
+        self.assertEqual(repeated['changes'], [])
+        self.assertEqual(roots, originals)
+
+    def test_specialist_recruitment_tracker_and_overlapping_unlocks(self):
+        catalogue = core.load_catalogue()
+        roots = {'save9.hg':fixture()}
+        state = core.player(roots['save9.hg'], 'Main')
+        rules = core.quest_progression.RULES
+        missions = [dict(Mission='^'+name, Progress=0)
+                    for rule in ('PURPM','FARMER') for name in rules[rule]['missions']]
+        state.update(MissionVersion=41, HasDiscoveredPurpleSystems=False, MissionProgress=missions,
+                     NPCWorkers=[{'HiredWorker': False} for _ in range(5)], CurrentMissionID='^FARMER5')
+        with self.assertRaisesRegex(ValueError, 'Hire the Farmer'):
+            core.make_plan(roots, 'Main', ['Progression:FARMER'], catalogue)
+        state['NPCWorkers'][1]['HiredWorker'] = True
+        selected = ['Progression:FARMER','Progression:PURPLE_SYSTEMS','Progression:PURPM','Technology:HDRIVEBOOST4']
+        for order in (selected, reversed(selected)):
+            new = core.player(core.make_plan(roots, 'Main', order, catalogue)['roots']['save9.hg'], 'Main')
+            self.assertEqual(new['CurrentMissionID'], '^')
+            self.assertEqual(new['KnownTech'].count('^HDRIVEBOOST4'), 1)
+            self.assertIn('^PLANTER',new['KnownProducts'])
+            self.assertEqual(new['NPCWorkers'], state['NPCWorkers'])
+
+    def test_progression_rejects_missing_ambiguous_and_future_records_before_publication(self):
+        catalogue = core.load_catalogue()
+        root = fixture()
+        state = core.player(root, 'Main')
+        ids = core.quest_progression.RULES['PURPM']['missions']
+        records = [dict(Mission='^'+name,Progress=-1) for name in ids]
+        state.update(MissionVersion=41, HasDiscoveredPurpleSystems=False)
+        for version, rows in ((41, records[:-1]), (41, records+records[-1:]), (43, records),
+                              (41, records[:-1]+[dict(Mission='^PURPM3', Progress=True)])):
+            state.update(MissionVersion=version, MissionProgress=rows)
+            original = copy.deepcopy(root)
+            with self.assertRaises(ValueError):
+                core.make_plan({'save9.hg':root}, 'Main', ['Progression:PURPM'], catalogue)
+            self.assertEqual(root, original)
+        # The feature unlock also works for saves without usable quest records.
+        plan = core.make_plan({'save9.hg':root}, 'Main', ['Progression:PURPLE_SYSTEMS'], catalogue)
+        new = core.player(plan['roots']['save9.hg'], 'Main')
+        self.assertEqual(new['MissionProgress'], state['MissionProgress'])
+        self.assertEqual(new['KnownTech'], ['^HDRIVEBOOST4'])
+        new['MissionProgress'][0]['Progress'] = 99
+        with self.assertRaisesRegex(ValueError, 'outside'):
+            core.validate_plan({'save9.hg':root}, plan, catalogue)
+
+    def test_unavailable_quest_names_the_failing_save_point_when_the_slot_has_two(self):
+        catalogue = core.load_catalogue()
+        root = fixture()
+        state = core.player(root, 'Main')
+        state.update(MissionVersion=42, NPCWorkers=[{'HiredWorker':True} for _ in range(5)], MissionProgress=[])
+        other = copy.deepcopy(root)
+        core.player(other, 'Main')['NPCWorkers'][4]['HiredWorker'] = False
+        path = Path('account') / 'save10.hg'
+        def scientist_reason(roots):
+            row = next(r for r in core.describe_items(roots, 'Main', catalogue) if r['key']=='Progression:SCIENTIST')
+            self.assertFalse(row['supported'])
+            return row['unavailable_reason']
+        reason = scientist_reason({path:other})
+        self.assertIn('Hire the Scientist', reason)
+        self.assertNotIn('save10.hg', reason)
+        self.assertEqual(scientist_reason({'save9.hg':root, path:other}), reason + ' (save10.hg)')
+
+    def test_version_42_creates_only_missing_specialist_chapters_with_native_defaults(self):
+        catalogue = core.load_catalogue()
+        original = fixture()
+        chapters = [dict(Mission='^FARMER1', Progress=13, Seed=42, Data=3, Stat=8, Participants=[]),
+                    dict(Mission='^FARMER2', Progress=1, Seed=17, Participants=[{'Unrelated': True}]),
+                    dict(Mission='^FARMER10', Progress=-1, Seed=5),
+                    dict(Mission='^OTHER', Progress=3, Keep=True)]
+        state = core.player(original, 'Main')
+        state.update(MissionVersion=42, NPCWorkers=[{'HiredWorker': i == 1} for i in range(5)],
+                     CurrentMissionID='^FARMER2', MissionProgress=chapters)
+        encoded = obfuscate(original)
+        # One save point has an ongoing daily mission. Preserve its marker and progress.
+        core.get(core.player(encoded, 'Main'), 'MissionProgress').append(
+            obfuscate(dict(Mission='^FARMER_LOOP', Progress=2, Seed=19)))
+        roots = {'save9.hg': original, 'save10.hg': encoded}
+        selected = ['Progression:FARMER']
+        plan = core.make_plan(roots, 'Main', selected, catalogue)
+        core.validate_plan(roots, plan, catalogue)
+        self.assertEqual(chapters[1]['Progress'], 1)
+        self.assertEqual(len(chapters), 4)
+        for path, root in plan['roots'].items():
+            wrapped = path == 'save10.hg'
+            records = core.get(core.player(root, 'Main'), 'MissionProgress')
+            by_name = {core.get(row, 'Mission'):row for row in records}
+            self.assertEqual(len(records), 12)
+            self.assertEqual(core.get(core.player(root, 'Main'), 'CurrentMissionID'), '^')
+            self.assertEqual(by_name['^OTHER'], obfuscate(chapters[3]) if wrapped else chapters[3])
+            expected = dict(chapters[1], Progress=9)
+            self.assertEqual(by_name['^FARMER2'], obfuscate(expected) if wrapped else expected)
+            for n in range(3, 10):
+                row = by_name[f'^FARMER{n}']
+                self.assertEqual(core.get(row, 'Progress'), 9)
+                self.assertEqual([core.get(row, k) for k in ('Seed','Data','Stat')], [0, 0, 0])
+                roles = ['None','MissionGiver','MissionGiverReference','Primary',*(f'Secondary{i}' for i in range(1,10))]
+                participants = [dict(UA=0, BuildingLocation=[0.0]*3, BuildingSeed=[True, '0x0'],
+                                     ParticipantType=dict(ParticipantType=role)) for role in roles]
+                self.assertEqual(core.get(row,'Participants'), obfuscate(participants) if wrapped else participants)
+                self.assertIn(core.KEYS['Mission'] if wrapped else 'Mission', row)
+            self.assertEqual(core.get(by_name['^FARMER_LOOP'], 'Progress'), 2 if wrapped else 0)
+        self.assertFalse(core.make_plan(plan['roots'], 'Main', selected, catalogue)['changes'])
+
+    def test_version_42_resumes_only_the_follow_up_for_a_newly_finished_specialist(self):
+        root = fixture()
+        state = core.player(root, 'Main')
+        rules = core.quest_progression.RULES['SCIENTIST']
+        chapters = [dict(Mission='^'+name, Progress=stage[-1][1] if isinstance(stage,tuple) else stage)
+                    for name,stage in rules['missions'].items()]
+        chapters.append(dict(Mission='^SCIENTIST_LOOP', Progress=-1, Data=9))
+        state.update(MissionVersion=42, NPCWorkers=[{'HiredWorker': True} for _ in range(5)],
+                     CurrentMissionID='^OTHER', MissionProgress=chapters)
+        state['KnownProducts'].extend('^'+v for v in rules['knowledge']['KnownProducts'])
+        self.assertFalse(list(core.progression_edits(root,'Main','SCIENTIST')))
+        chapters[-2]['Progress'] = 2
+        plan = core.make_plan({'save9.hg':root}, 'Main', ['Progression:SCIENTIST'], core.load_catalogue())
+        revised = core.player(plan['roots']['save9.hg'],'Main')
+        self.assertEqual(revised['MissionProgress'][-1], dict(Mission='^SCIENTIST_LOOP', Progress=0, Data=9))
+        self.assertEqual(revised['CurrentMissionID'],'^OTHER')
+        state['NPCWorkers'][4]['HiredWorker'] = False
+        with self.assertRaisesRegex(ValueError, 'Hire the Scientist'):
+            list(core.progression_edits(root,'Main','SCIENTIST'))
+        state['NPCWorkers'][4]['HiredWorker'] = True
+        state['MissionVersion'] = 43
+        with self.assertRaisesRegex(ValueError, 'version 43'):
+            list(core.progression_edits(root,'Main','SCIENTIST'))
+
     def test_expanded_native_rewards_and_terminal_scope(self):
         catalogue = core.load_catalogue()
         coverage = catalogue['coverage']
-        self.assertEqual((coverage['covered_object_count'], coverage['native_object_count']), (2340, 2340))
-        self.assertEqual((coverage['covered_season_rewards'], coverage['native_season_rewards']), (293, 293))
+        self.assertEqual((coverage['covered_object_count'], coverage['native_object_count']), (2372, 2372))
+        self.assertEqual((coverage['covered_season_rewards'], coverage['native_season_rewards']), (295, 295))
         self.assertEqual((coverage['covered_twitch_rewards'], coverage['native_twitch_rewards']), (435, 435))
         self.assertEqual((coverage['covered_platform_rewards'], coverage['native_platform_rewards']), (3, 3))
         self.assertEqual((coverage['covered_titles'], coverage['native_titles']), (346, 346))
         self.assertEqual(sum('Twitch reward' in item.get('tags', []) for item in catalogue['items']), 435)
         by_key = {core.item_key(item): item for item in catalogue['items']}
+        for identifier in ('MECH_ARMY_L_ARM', 'VEHICLE_GRIP1', 'T_BOBBLE_ART'):
+            self.assertEqual(by_key['Technology:' + identifier]['unlock_field'], 'KnownTech')
+        self.assertEqual(by_key['Product:TRUCK_BODY02']['unlock_field'], 'KnownProducts')
+        self.assertNotIn('Product:COMMODITY6', by_key)  # Deprecated reward ID with no current product.
+        for identifier in ('SWARM_TROPHY_G', 'SWARM_TROPHY_R'):
+            self.assertEqual(by_key['Product:' + identifier]['account_field'], 'UnlockedSeasonRewards')
         for identifier in ('NPCBUILDERTERM', 'NPCVEHICLETERM'):
             self.assertEqual(by_key['Product:' + identifier]['unlock_field'], 'KnownProducts')
         season = by_key['Product:EXPD_EGG_23']
@@ -368,6 +559,63 @@ class AccountTests(PublicationTests):
                 self.assertEqual((directory / 'mf_accountdata.hg').read_bytes(), before['mf_accountdata.hg'])
                 for path in paths:
                     self.assertEqual(core.currency_value(self.files.SaveFile(path).load(), 'Main', 'Units'), core.CURRENCY_MAX)
+
+    def test_quest_publication_preserves_raw_inventory_bytes_in_both_transactions(self):
+        import lz4.block
+        for include_reward in (False, True):
+            with self.subTest(include_reward=include_reward), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                path = self.make_files(directory)[0]
+                self.account_files(directory)
+                catalogue = self.reward_catalogue()
+                catalogue['items'].extend(core.quest_progression.catalogue_rows())
+                rule = core.quest_progression.RULES['WATERSTORY']
+                root = fixture()
+                player = core.player(root, 'Main')
+                player.update(MissionVersion=42, MissionProgress=[
+                    dict(Mission='^' + name, Progress=0 if name == 'WATERSTORY1' else 999)
+                    for name in rule['missions']])
+                for field, known in rule['knowledge'].items():
+                    player[field].extend('^' + identifier for identifier in known)
+                player['RefinerBufferData'] = [{'InventoryContainer': {'Slots': [{'Id': 'RAW_BYTES'}]}}]
+                player['Inventory']['Unicode'] = '星🚀�'
+                raw = json.dumps(root, separators=(',', ':'), ensure_ascii=False).encode('utf8') + b'\0'
+                raw = raw.replace(b'RAW_BYTES', b'^ITEM_\xfe\x81')
+                compressed = lz4.block.compress(raw, store_size=False)
+                path.write_bytes(struct.pack('<IIII', 0xFEEDA1E5, len(compressed), len(raw), 0) + compressed)
+                selected = ['Progression:WATERSTORY']
+                if include_reward:
+                    selected.append('AccountReward:BASE_AQUARIUM')
+                with patch.object(core, 'load_catalogue', return_value=catalogue), patch.object(
+                        self.files.backup_policy, 'settings', return_value=(str(directory / 'backups'), 20)):
+                    review = core.read_review([path])
+                    plan = core.make_plan(review['roots'], 'Main', selected, catalogue, review['account']['root'])
+                    self.assertEqual(plan['account_changed'], include_reward)
+                    core.apply_review(review, plan)
+                expected = raw.replace(b'"Mission":"^WATERSTORY1","Progress":0', b'"Mission":"^WATERSTORY1","Progress":11')
+                self.assertNotEqual(expected, raw)
+                packed = path.read_bytes()
+                magic, size, decoded, reserved = struct.unpack('<IIII', packed[:16])
+                self.assertEqual((magic, size, decoded, reserved), (0xFEEDA1E5, len(packed)-16, len(expected), 0))
+                self.assertEqual(lz4.block.decompress(packed[16:], uncompressed_size=decoded), expected)
+                meta = path.with_name('mf_' + path.name)
+                plain = self.files.steam_metadata.decode(meta.read_bytes(), path.name)
+                self.assertEqual(struct.unpack_from('<II', plain, 56), (decoded, len(packed)))
+
+    def test_lossless_reader_distinguishes_json_escapes_from_raw_bytes(self):
+        import lz4.block
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'save9.hg'
+            def write_payload(raw):
+                packed = lz4.block.compress(raw, store_size=False)
+                path.write_bytes(struct.pack('<IIII', 0xFEEDA1E5, len(packed), len(raw), 0) + packed)
+            write_payload(br'{"pair":"\uD83D\uDC80","text":"\\udc80","raw":"' + b'\xfe' + b'"}\0')
+            lossless = self.files.SaveFile(path, preserve_invalid_utf8=True)
+            self.assertEqual(lossless.load(), {'pair': '💀', 'text': r'\udc80', 'raw': '\udcfe'})
+            write_payload(br'{"lone":"\uDC80"}' + b'\0')
+            with self.assertRaisesRegex(ValueError, 'unpaired surrogate'):
+                lossless.load()
+            self.assertEqual(self.files.SaveFile(path).load(), {'lone': '\udc80'})
 
     def test_failed_account_publication_restores_all_six_originals(self):
         with tempfile.TemporaryDirectory(prefix='bbe-account-rollback-') as temporary:

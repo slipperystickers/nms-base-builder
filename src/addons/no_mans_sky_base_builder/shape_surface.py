@@ -25,18 +25,25 @@ MAX_VERTS = 30000
 
 
 def snapshot(s):
-    return {k: getattr(s, k) for k in ('width', 'depth', 'height', 'bend', 'twist', 'pinch', 'dimension')}
+    values = {k: getattr(s, k, 50.) for k in ('width', 'depth', 'height', 'bend', 'twist', 'pinch', 'dimension', 'pinch_center', 'bend_center', 'twist_center')}
+    values['extra_points'] = [list(point) for point in shape_deform.point_values(s)]
+    values['bend_plane'] = getattr(s, 'bend_plane', 0.)
+    values['pinch_axis'] = getattr(s,'pinch_axis',0)
+    values['pinch_axes'] = list(shape_deform.pinch_axes(s))
+    values['bend_planes'] = list(shape_deform.bend_planes(s))
+    values['tip_offset'] = list(shape_deform.tip_offset(s))
+    return values
 
 
-def unmap(points, settings):
+def unmap(points, settings, *, initial=None):
     """Invert the existing bend/twist/pinch map for local transport, numerically.
 
     Damped Newton steps also handle a previously sculpted off-axis surface.
     Refuse singular folds instead of silently destroying the draft.
     """
-    if not any(getattr(settings, k) for k in ('bend', 'twist', 'pinch')):
+    if not shape_deform.is_deformed(settings):
         return points.copy()
-    guess = points.copy()
+    guess = points.copy() if initial is None else initial.copy()
     eps = min(shape_deform.dimensions(settings)) * 1e-5
     for _ in range(35):
         residual = shape_deform.map_points(guess, settings) - points
@@ -55,9 +62,9 @@ def unmap(points, settings):
 
 
 def transport(points, before, after):
-    if before == snapshot(after):
-        return points.copy()
     old = SimpleNamespace(**before)
+    if snapshot(old) == snapshot(after):
+        return points.copy()
     rest = unmap(points, old)
     ratio = np.array(shape_deform.dimensions(after)) / shape_deform.dimensions(old)
     return shape_deform.map_points(rest * ratio, after)
@@ -93,21 +100,31 @@ def clear_preview(root):
 
 
 def visibility(root, hide):
-    for piece in shapes.shape_parts(root):
-        for obj in (piece, *[h for h in piece.children_recursive if h.get(shapes.HELPER)]):
-            if hide:
-                if VISIBILITY not in obj:
-                    obj[VISIBILITY] = [obj.hide_get(), obj.hide_render]
-                obj.hide_set(True)
-                obj.hide_render = True
-            elif VISIBILITY in obj:
-                hidden, render = obj[VISIBILITY]
-                obj.hide_set(hidden)
-                obj.hide_render = render
-                del obj[VISIBILITY]
+    # children_recursive scans every object in the file. Walk the shell once
+    # and include only helpers descending from a live native part.
+    parts = set(shapes.shape_parts(root))
+    for obj in root.children_recursive:
+        if obj not in parts:
+            if not obj.get(shapes.HELPER):
+                continue
+            owner = obj.parent
+            while owner and owner != root and owner not in parts:
+                owner = owner.parent
+            if owner not in parts:
+                continue
+        if hide:
+            if VISIBILITY not in obj:
+                obj[VISIBILITY] = [obj.hide_get(), obj.hide_render]
+            obj.hide_set(True)
+            obj.hide_render = True
+        elif VISIBILITY in obj:
+            hidden, render = obj[VISIBILITY]
+            obj.hide_set(hidden)
+            obj.hide_render = render
+            del obj[VISIBILITY]
 
 
-def primitive(s):
+def primitive(s, *, rest_attribute=None):
     """Continuous, welded source topology; native parts never become this mesh."""
     bm = bmesh.new()
     kind = s.shell
@@ -167,7 +184,15 @@ def primitive(s):
     bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
     mesh = bpy.data.meshes.new('Sculpt surface (editor only)')
     bm.to_mesh(mesh); bm.free()
-    put(mesh, shape_deform.map_points(positions(mesh), s))
+    points = positions(mesh)
+    if rest_attribute:
+        # Retain the undeformed coordinates when a blank changes topology
+        # while bent. The resulting fold may have no unique inverse.
+        rest = (points / dims).astype(np.float32)
+        attr = mesh.attributes.new(rest_attribute, 'FLOAT_VECTOR', 'POINT')
+        attr.data.foreach_set('vector', rest.ravel())
+        points = rest * dims
+    put(mesh, shape_deform.map_points(points, s))
     for face in mesh.polygons:face.use_smooth=True
     return mesh
 
@@ -187,15 +212,21 @@ def begin(context, root):
         obj.parent = root
         obj[CONTROL] = True
         obj['settings'] = json.dumps(snapshot(root.bbe_shape))
-        exclude_faces(root,obj)
-        if root.get('bbe_shape_sculpt'):
-            migrate(root, obj)
+        try:
+            exclude_faces(root,obj)
+            if root.get('bbe_shape_sculpt'):
+                migrate(root, obj)
+        except Exception:
+            erase([obj])
+            raise
         obj['new_draft'] = True
     else:
         put(obj.data, transport(positions(obj.data), json.loads(obj['settings']), root.bbe_shape))
         obj['settings'] = json.dumps(snapshot(root.bbe_shape))
-    obj['backup'] = obj.data.copy()
-    obj['backup_settings'] = obj['settings']
+        # Cancel discards a brand-new draft entirely. Only retained meshes
+        # require a copy of their previous surface.
+        obj['backup'] = obj.data.copy()
+        obj['backup_settings'] = obj['settings']
     root[DRAFT] = True
     root.bbe_shape.sculpt_count = max(32, min(shape_layout.MAX_PARTS, len(shapes.shape_parts(root))))
     root.bbe_shape.studio_tab = 'SCULPT'
@@ -288,11 +319,13 @@ class Surface(shape_deform.Surface):
             raise ValueError('Reset sculpt before changing this shape to a different shell.')
         if root.get('bbe_shape_excluded','') != stored.get('excluded',''):
             raise ValueError('Reset sculpt before changing which shell faces are populated.')
+        from .shape_copies import correction_for
+        correction = correction_for(root, correction)
         frames = np.asarray(stored['frames'])
         scales = np.linalg.norm(frames[:,:3,0], axis=1)
         super().__init__([(m[:3,3],m[:3,0]/a,m[:3,2]/a,a) for m,a in zip(frames,scales)],
                          stored['dims'], footprint, correction)
-        self.reference = stored['settings']
+        self.reference = snapshot(SimpleNamespace(**stored['settings']))
         self.raw = frames
         self.fill_scale = stored['size']
         self.slots = list(range(stored['start'], stored['start']+len(frames)))
@@ -337,7 +370,7 @@ class Patch:
         self.obj=control(root)
         self.points=positions(self.obj.data)
         self.output=self.points.copy()
-        self.tiles=self.points.copy()  # Stroke change detection, no game parts.
+        self.tiles=self.points  # Read-only baseline for stroke change detection.
         self.changed=set()
         self.limited=False
         self.faces=health.triangles(self.obj.data)
@@ -347,13 +380,15 @@ class Patch:
             bm=bmesh.new();bm.from_mesh(self.obj.data);bm.verts.ensure_lookup_table()
             self.boundary={v.index for e in bm.edges if e.is_boundary for v in e.verts}
             bm.free()
-        self.index={i:i for i in range(len(self.points))}
+        self.index=range(len(self.points))
         normals=np.empty(len(self.points)*3)
         self.obj.data.vertices.foreach_get('normal',normals)
         self.normals=normals.reshape(-1,3)
         self.edges=[[] for _ in self.points]
-        for edge in self.obj.data.edges:
-            a,b=edge.vertices; d=np.linalg.norm(self.points[a]-self.points[b])
+        indices = np.empty((len(self.obj.data.edges),2), dtype=np.int32)
+        self.obj.data.edges.foreach_get('vertices',indices.ravel())
+        lengths = np.linalg.norm(self.points[indices[:,0]]-self.points[indices[:,1]],axis=1)
+        for (a,b),d in zip(indices.tolist(),lengths.tolist()):
             self.edges[a].append((b,d)); self.edges[b].append((a,d))
 
     def weights(self, seed, radius, hit):
@@ -376,7 +411,6 @@ class Patch:
         if not len(indices):return
         w=np.array(list(weights.values()))[:,None]
         previous=self.output.copy()
-        before=self.output.copy()
         if mode=='GRAB':
             drag=drag*min(1.,radius*1.5/max(np.linalg.norm(drag),1e-9))
             self.output[indices]=self.points[indices]+drag*amount*w
@@ -392,13 +426,21 @@ class Patch:
             self.output[indices]+=direction*amount*w*.35
         else:
             self.output[indices]+=self.normals[indices]*radius*(.3 if mode=='EXPAND' else -.3)*amount*w
-        self.output=self.safe_step(previous,self.output)
+        self.output=self.safe_step(previous,self.output,indices)
         self.changed.update(indices)
         put(self.obj.data,self.output)
 
-    def safe_step(self, previous, proposed):
+    def safe_step(self, previous, proposed, indices=None):
         """Backtrack steep moves before a face collapses, flips or stretches thin."""
         faces=self.faces
+        # Only triangles incident to this dab can have changed. Check them
+        # against the original stroke, including their untouched neighbours.
+        if indices is not None:
+            active = np.zeros(len(self.points), dtype=bool)
+            active[indices] = True
+            faces = faces[active[faces].any(axis=1)]
+            if not len(faces):
+                return previous
         # Bound strain over the entire stroke, not just each mouse event.
         a=self.points[faces[:,1]]-self.points[faces[:,0]]
         b=self.points[faces[:,2]]-self.points[faces[:,0]]
@@ -441,9 +483,10 @@ def pick(root, origin, direction):
     obj=control(root)
     if not obj or not root.get(DRAFT) or root.get('bbe_sculpt_pending'):return None
     inverse=root.matrix_world.inverted_safe()
-    tree=BVHTree.FromPolygons(positions(obj.data),[tuple(p.vertices) for p in obj.data.polygons])
-    point,normal,index,_=tree.ray_cast(inverse@origin,(inverse.to_3x3()@direction).normalized())
-    if point is None:return None
+    # Blender reuses the mesh's native acceleration tree between hover events
+    # and invalidates it on mesh.update(). Avoid copying the entire draft.
+    hit,point,normal,index=obj.ray_cast(inverse@origin,(inverse.to_3x3()@direction).normalized())
+    if not hit or not 0 <= index < len(obj.data.polygons):return None
     seed=min(obj.data.polygons[index].vertices,key=lambda i:(obj.data.vertices[i].co-point).length_squared)
     return seed, root.matrix_world@point, (inverse.to_3x3().transposed()@normal).normalized()
 
@@ -571,11 +614,15 @@ def preview(context, root):
         shape_pieces.apply_openings(root,surf,root.bbe_shape)
         display=surf.matrices(root.bbe_shape)
         if not len(display):raise ValueError('All preview pieces are inside intentionally deleted openings.')
+        tile = root.bbe_shape.tile_source
+        if tile and len(display) * tile['part_count'] > shape_layout.MAX_PARTS:
+            raise ValueError('This tile preview exceeds 4,096 game parts. Lower Target pieces and preview again.')
         holder=bpy.data.objects.new('Tile preview (not exported)',None)
         root.users_collection[0].objects.link(holder);holder.parent=root;holder[PREVIEW]=True
+        sources=(template, *(h for h in template.children_recursive if h.get(shapes.HELPER)))
         for frame in display:
             remap={}
-            for source in (template,*[h for h in template.children_recursive if h.get(shapes.HELPER)]):
+            for source in sources:
                 clone=source.copy()
                 for key in list(clone.keys()):del clone[key]
                 root.users_collection[0].objects.link(clone)

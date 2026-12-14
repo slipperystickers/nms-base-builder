@@ -1,5 +1,6 @@
 import json
 import hashlib
+import re
 import struct
 import lz4.block
 from pathlib import Path
@@ -13,10 +14,11 @@ CHUNK_SIZE = 0x80000  # 524288 bytes
 # this handles loading, saving and backup of a hg save file with provided path
 class SaveFile:
     
-    def __init__(self, path):
+    def __init__(self, path, *, preserve_invalid_utf8=False):
         self.path = Path(path)
         self.json_data = None
         self.context = None
+        self.preserve_invalid_utf8 = preserve_invalid_utf8
 
     # load hg save file
     def load(self):
@@ -47,8 +49,16 @@ class SaveFile:
             raise ValueError("Could not locate JSON data")
         json_bytes = data[json_start:json_end + 1]
 
-        # safer decoding
-        json_text = json_bytes.decode("utf-8", errors="replace")
+        # Some saves contain arbitrary bytes in unrelated inventory IDs.
+        errors = "surrogateescape" if self.preserve_invalid_utf8 else "replace"
+        json_text = json_bytes.decode("utf-8", errors=errors)
+        if self.preserve_invalid_utf8 and re.search(r'\\u[dD][cC][89a-fA-F]', json_text):
+            # An escaped lone low surrogate and a raw invalid byte can produce
+            # the same Python string. Parse without the raw bytes to detect
+            # an actual lone surrogate, allowing pairs and literal backslashes.
+            escaped_values = json.loads(json_bytes.decode("utf-8", errors="replace"))
+            if re.search(r'[\udc80-\udcff]', json.dumps(escaped_values, ensure_ascii=False)):
+                raise ValueError("This save contains an escaped unpaired surrogate that cannot be preserved safely.")
         self.json_data = json.loads(json_text)
         return self.json_data
     
@@ -62,7 +72,7 @@ class SaveFile:
             self.json_data,
             separators=(",", ":"),
             ensure_ascii=False
-        ).encode("utf-8") + b"\x00"
+        ).encode("utf-8", errors="surrogateescape" if self.preserve_invalid_utf8 else "strict") + b"\x00"
 
         blocks = []
 
@@ -74,6 +84,7 @@ class SaveFile:
         with open(output_path, "wb") as f:
             for block in blocks:
                 f.write(block)
+        return len(json_bytes)
              
     # make backup of save file that is changed into a /blender_backup folder which is different from /nms_base_builder_backup folder
     def make_backup(self, output_path = None):

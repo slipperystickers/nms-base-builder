@@ -23,7 +23,7 @@ def check():
                 parent.objects.link(empty)
                 obj = module('builder_v2').add_part('BUILDFLATPANEL', high_res=False).object
                 obj.parent = empty
-                module('tools.asset_browser_operators').browser_pin_object()
+                assert module('asset_strip').catalogue(bpy.context)
                 bpy.ops.ed.undo_push(message='Before clear build')
                 bpy.ops.object.nms_new_file('EXEC_DEFAULT')
                 bpy.ops.ed.undo_push(message='Cleared build')

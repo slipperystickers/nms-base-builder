@@ -168,7 +168,7 @@ def part_preview(root,context):
     """Read evaluated proxy triangles in the part's native axes, independent of its placement."""
     part=next((p for p in root.children if shapes.INDEX in p),None)
     if part is None:
-        part=next((o for o in context.scene.objects if o.get('ObjectID')==root.bbe_shape.part_id),None)
+        part=root.bbe_shape.tile_source or next((o for o in context.scene.objects if o.get('ObjectID')==root.bbe_shape.part_id),None)
     pieces=[]
     if part:
         graph=context.evaluated_depsgraph_get()
@@ -291,7 +291,9 @@ class BBE_OT_shape_faces(bpy.types.Operator):
             ui.polygon(shader,[(0,0),(region.width,0),(region.width,region.height),(0,region.height)],ui.HEADER)
             ui.rounded(shader,x-1,y-1,w+2,h+2,12*s,ui.EDGE)
             ui.rounded(shader,x,y,w,h,12*s,ui.INK)
-            title=(i18n.interface('Pick outside face')+'  ·  '+self.root.bbe_shape.part_id) if self.part_face else i18n.interface('Populate shell faces')
+            tile=self.root.bbe_shape.tile_source
+            part_name=tile['bbe_tile_label'] if tile else self.root.bbe_shape.part_id
+            title=(i18n.interface('Pick outside face')+'  ·  '+part_name) if self.part_face else i18n.interface('Populate shell faces')
             hint=('Drag to rotate  ·  Click the side that should face out' if self.part_face else
                   'Click a face to toggle  ·  Drag to rotate')
             ui.text(title,x+16*s,y+h-28*s,16*s,ui.TEXT)

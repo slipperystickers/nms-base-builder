@@ -2189,11 +2189,16 @@ class GroupObjects(bpy.types.Operator):
         default='active',
     )
 
-    def invoke(self, context, event):
+    @staticmethod
+    def selected_parts(context):
+        from .duplication_tools import repeat_targets
+        return [obj for obj in repeat_targets(context.selected_objects)
+                if obj.get("ObjectID") or obj.get("GroupID")]
 
-        selected_objects = context.selected_objects
-        if not selected_objects or len(selected_objects) < 2:
-            message = "Please select atleast two objects"
+    def invoke(self, context, event):
+        selected_objects = self.selected_parts(context)
+        if len(selected_objects) < 2:
+            message = "Select at least two Builder parts to group."
             ShowMessageBox(
                 message,
                 title="Group Objects",
@@ -2208,7 +2213,8 @@ class GroupObjects(bpy.types.Operator):
         )
 
     def execute(self, context):
-        selected_objects = context.selected_objects
+        from . import duplication_tools
+        selected_objects = self.selected_parts(context)
 
         # Grab the full matrix instead of just the location
         if self.origin_type == "active" and context.active_object:
@@ -2219,13 +2225,23 @@ class GroupObjects(bpy.types.Operator):
             target_matrix = None
 
         # Pass the matrix to our group function
-        if not selected_objects or len(selected_objects) < 2:
+        if len(selected_objects) < 2:
             return {"CANCELLED"}
 
-        merged_object = group.Group.group_objects(selected_objects, target_matrix)
-        if merged_object is not None:
-            self.report({'INFO'}, f"{len(selected_objects)} objects merged into {merged_object.name}")
-
+        # Old repeats may still own followers. Allow grouping from their visible
+        # positions and exclude control guides from the merge.
+        repeats = any(duplication_tools.repeat_guide(obj) for obj in selected_objects)
+        for obj in selected_objects:
+            if obj.get('GroupID') and (not repeats or not group.Group.extract_cached_data(obj, read_only=True)[0]):
+                self.report({'WARNING'}, f'{obj.name} must be ungrouped first.')
+                return {'CANCELLED'}
+        if repeats:
+            selected_objects = duplication_tools.finish_selected_repeats(context, selected_objects, keep_targets=True)
+        merged_object = group.Group.group_objects(selected_objects, target_matrix, flatten_groups=repeats)
+        if merged_object is None:
+            self.report({'WARNING'}, 'The selected parts could not be grouped.')
+            return {'CANCELLED'}
+        self.report({'INFO'}, f"{len(selected_objects)} objects merged into {merged_object.name}")
         return {"FINISHED"}
 
     def draw(self, context):
@@ -2244,13 +2260,20 @@ class UngroupObjects(bpy.types.Operator):
     bl_options = {"UNDO"}
 
     def execute(self, context):
-        from . import curve_tools, curve_studio
+        from . import curve_tools, curve_studio, duplication_tools
         restored = shapes.ungroup_shapes(context)
         selected = list(context.selected_objects)
-        guides = {guide for obj in selected
+        # A saved repeat still owns its native Follow Path constraints even when
+        # its Curve Studio panel is closed or its legacy selection tags are stale.
+        repeats = {guide for obj in selected if (guide := duplication_tools.repeat_guide(obj))}
+        ordinary = [obj for obj in selected if duplication_tools.repeat_guide(obj) is None]
+        loose = [obj for obj in ordinary if repeats and obj.get("ObjectID") and not obj.get("GroupID")]
+        for guide in repeats:
+            restored.extend(duplication_tools.finish_repeat(context, guide))
+        guides = {guide for obj in ordinary
                   if (guide := curve_tools.selected_guide(obj, context.scene, context.view_layer))
                   and (guide.get("bbe_has_linked_objects") or guide.get("has_linked_objects"))}
-        groups = [obj for obj in selected if "GroupID" in obj]
+        groups = [obj for obj in ordinary if "GroupID" in obj]
         detached = []
         for guide in guides:
             _, pieces = curve.apply_curve_transforms_and_detach(guide)
@@ -2260,10 +2283,14 @@ class UngroupObjects(bpy.types.Operator):
             if item not in detached:
                 restored.extend(group.Group.ungroup_objects(BUILDER, item) or [])
         if restored:
-            blend_utils.select(restored)
+            # The ribbon can include both repeat followers and hand-placed panels.
+            # Keep the whole assembly selected for the user's next operation.
+            blend_utils.select(list(dict.fromkeys([*restored, *loose])))
             curve_studio.restore_if_left(context.scene)
             self.report({'INFO'}, f"Ungrouped into {len(restored)} objects")
-        return {"FINISHED"}
+            return {"FINISHED"}
+        self.report({'WARNING'}, "Select a Builder group, a repeat guide, or one of its copies.")
+        return {"CANCELLED"}
 
 class WorkspaceSettings(bpy.types.Operator):
     """Some settings related to workspace"""
@@ -2319,7 +2346,7 @@ class WorkspaceSettings(bpy.types.Operator):
 
 
 
-from . import curve_assembly
+from . import curve_assembly, repeat_removal, curve_follow
 
 # Track objects
 known_curve_names = set()
@@ -2328,7 +2355,7 @@ first_update_skipped = False
 
 
 def reset_curve_tracking():
-    """Reseed Python-only caches from restored IDs without editing the scene."""
+    """Reseed curve tracking after Blender restores scene IDs."""
     global known_curve_names, last_active
     last_active = None
     curve_assembly.reset_tracking()
@@ -2337,6 +2364,7 @@ def reset_curve_tracking():
         obj.name for obj in scene.objects
         if obj.type == 'CURVE' and curve_links.guide_id(obj)
     } if scene is not None else set()
+    repeat_removal.seed(scene)
     if known_curve_names and getattr(bpy.context, 'view_layer', None):
         curve_assembly.track_translation(bpy.context)
 
@@ -2351,6 +2379,7 @@ def reset_plugin_state(dummy):
     known_curve_names = set( obj.name for obj in known_curves )
     # one scene pass shared by every curve, rather than one per curve
     curve.update_curves(known_curves, children_by_curve=curve.get_curve_children_map())
+    repeat_removal.seed(bpy.context.scene)
 
 
     # Rebind project UI, then restore this session's local save destination.
@@ -2410,6 +2439,8 @@ def udpates_handler(scene, depsgraph):
             elif parent_curve_name := curve_links.parent_name(orig_obj):
                 follower_changed = True
                 parent_curve = scene.objects.get(parent_curve_name,None)
+                curve_follow.observe(orig_obj,parent_curve)
+                repeat_removal.remember(scene, parent_curve, orig_obj, update.id.matrix_world)
                 if parent_curve is not None and not parent_curve.get(curve.Curve.PROP_PARENT_SELECTED,True):
                     #store base scale of object
                     orig_obj[curve.Curve.PROP_BASE_SCALE] = curve.calculate_base_scale(parent_curve, orig_obj)
@@ -2474,6 +2505,9 @@ def udpates_handler(scene, depsgraph):
                 and active_object not in curves_to_update):
             curves_to_update.append(active_object)
 
+    for name in updated_curve_names:
+        repeat_removal.remember_guide(scene,scene.objects.get(name))
+
     if curves_to_update:
         # one pass over the scene grouping every follower by the curve it is on,
         # instead of one full scan per curve inside update_curve_children
@@ -2499,6 +2533,7 @@ def udpates_handler(scene, depsgraph):
     # delete dead curves
     if dead_curve_names:
         known_curve_names.difference_update(dead_curve_names)
+        dead_curve_names -= repeat_removal.recover(scene, dead_curve_names)
         # one batch rather than a remove() per orphan - each of those re-syncs the
         # whole scene, which is ~4 ms a piece once a base gets big
         orphans = [
@@ -2602,7 +2637,8 @@ from . import shapes
 classes = classes + shapes.classes + community_prefabs.classes
 classes = classes + build_metadata_ui.classes + asset_browser_presentation.classes + base_builder_menu.classes
 
-classes = classes  + save_editor_operators.classes + station_reference.classes + build_tool_operators.classes + batch_tool_operators.classes + prooperties_operators.classes + asset_browser_operators.classes + base_builder_menu_operators.classes
+from .export_scale_ui import BBE_OT_review_export_scale
+classes = classes + (BBE_OT_review_export_scale,) + save_editor_operators.classes + station_reference.classes + build_tool_operators.classes + batch_tool_operators.classes + prooperties_operators.classes + asset_browser_operators.classes + base_builder_menu_operators.classes
 
 
 
@@ -2719,6 +2755,10 @@ def register_core():
     corvette_optimizer.register()
     from .save_editor import ship_management
     ship_management.register()
+    from .save_editor import equipment_ui, equipment_staff
+    equipment_ui.register()
+    for cls in equipment_staff.CLASSES:
+        bpy.utils.register_class(cls)
     from .save_editor import buildable_unlocks_ui
     buildable_unlocks_ui.register()
     from .save_editor import raw_json_launcher
@@ -2775,6 +2815,11 @@ def unregister():
     from .save_editor import corvette_actions
     corvette_actions.unregister()
     corvette_io.unregister()
+    from .save_editor import equipment_ui, equipment_staff
+    equipment_ui.unregister()
+    for cls in reversed(equipment_staff.CLASSES):
+        bpy.utils.unregister_class(cls)
+    equipment_staff.clear_previews()
     ship_management.unregister()
     from .save_editor import raw_json_launcher
     raw_json_launcher.unregister()

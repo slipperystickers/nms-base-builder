@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from functools import lru_cache
 from mathutils import Matrix, Vector
-from .utils import mirror_pivot
+from .utils import curve_pivot, mirror_pivot
 
 DATA = json.loads((Path(__file__).parent / 'resources/corvette_snapping.json').read_text())['parts']
 DIRECTIONS = {'N': (0,0,-1), 'S': (0,0,1), 'E': (1,0,0),
@@ -135,7 +135,8 @@ def _placement_choices(sid, tid):
 
 
 def _native_target(target):
-    return mirror_pivot.native_matrix(target.matrix_world, target.get('ObjectID'),
+    display = curve_pivot.canonical_matrix(target, target.matrix_world)
+    return mirror_pivot.native_matrix(display, target.get('ObjectID'),
                                      normalized=mirror_pivot.is_normalized(target))
 
 
@@ -153,7 +154,7 @@ def options(source, target, *, placement=False):
         # silently give them a display-pivot offset without shifting the mesh.
         if normalized:
             matrix = mirror_pivot.display_matrix(matrix, sid)
-        result.append((tk, sk, native_target @ position, matrix))
+        result.append((tk, sk, native_target @ position, curve_pivot.centered_matrix(source, matrix)))
     return result
 
 

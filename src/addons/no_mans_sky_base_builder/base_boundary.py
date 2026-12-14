@@ -127,14 +127,15 @@ def imported(scene, header, parent=None):
     collection['guide_note']='Visual 1000u radius from imported base origin; not an unlock or build-limit override.'
     collection.hide_render=True
     for mode in ('RINGS','SPHERE'):
+        # Only the overlay draws edges. Avoid building thousands of vertices
+        # that prepare_guides would immediately erase on every base import.
         mesh=bpy.data.meshes.new(PREFIX+' boundary '+mode)
-        v,e=geometry(mode=='SPHERE');mesh.from_pydata(v,e,[]);mesh.update()
+        mesh[TAG]=mode
         obj=bpy.data.objects.new('1000u '+('Rings' if mode=='RINGS' else 'Wire Sphere'),mesh)
         collection.objects.link(obj);obj[TAG]=mode
         obj.hide_select=True;obj.hide_render=True;obj.display_type='WIRE'
         obj.color=(0.32,0.52,0.72,1);obj.show_in_front=False
         obj.lock_location=(True,)*3;obj.lock_rotation=(True,)*3;obj.lock_scale=(True,)*3
-    prepare_guides(collection)
     setattr(scene,POINTER,collection)
     setattr(scene,MODE,'RINGS')
     update(scene,None)

@@ -1,6 +1,7 @@
 """Curve Studio workflow over BBE's existing followers and Blender transforms."""
 from . import curve_links
 from . import i18n, curve_distribution as distribution
+from array import array
 import math
 import bpy
 from bpy.app.handlers import persistent
@@ -261,8 +262,27 @@ def active_native_tool(context):
     tool=context.workspace.tools.from_space_view3d_mode('OBJECT',create=False)
     return {'builtin.move':'MOVE','builtin.rotate':'ROTATE','builtin.scale':'SCALE'}.get(tool.idname if tool else '')
 
+_length_cache = None
+
+
 def length(obj):
-    return curve_utils.build_curve_eval_data(obj,32)[1]*obj.matrix_world.to_scale().x
+    """Reuse the last local path length while drawing spacing controls."""
+    global _length_cache
+    spline = obj.data.splines[0]
+    bezier = spline.type == 'BEZIER'
+    points = spline.bezier_points if bezier else spline.points
+    # Use geometry values, never RNA references or pointer identities. Native
+    # edits, Undo and file changes can all bypass the Studio refresh function.
+    # Only the first spline's geometry affects build_curve_eval_data's length.
+    buf = array('f', [0.]) * (len(points) * (3 if bezier else 4))
+    fields = ('co', 'handle_left', 'handle_right') if bezier else ('co',)
+    key = [spline.type, spline.use_cyclic_u]
+    for field in fields:
+        points.foreach_get(field, buf)
+        key.append(buf.tobytes())
+    if _length_cache is None or _length_cache[0] != key:
+        _length_cache = key, curve_utils.build_curve_eval_data(obj, 32)[1]
+    return _length_cache[1] * abs(obj.matrix_world.to_scale().x)
 
 def spacing(obj):
     if distribution.KEY in obj:return distribution.pitch(obj)
@@ -377,6 +397,50 @@ class BBE_OT_studio_drag(bpy.types.Operator):
             context.area.header_text_set(None);return {'FINISHED'}
         return {'RUNNING_MODAL'}
 
+def can_center_on_path(guide):
+    from .utils import curve_pivot
+    return (curve_links.has_followers(guide) and not guide.get(curve_pivot.GUIDE_CENTERED)
+            and curve_pivot.eligible(guide))
+
+
+def add_opposite_strand(context, source):
+    """Create a fresh guide on the opposite side of the same corkscrew."""
+    from . import curve_tools
+
+    data = source.data.copy()
+    strand = bpy.data.objects.new(source.name + " · Opposite strand", data)
+    try:
+        (source.users_collection[0] if source.users_collection else context.collection).objects.link(strand)
+        strand.parent = source.parent
+        strand.matrix_parent_inverse = source.matrix_parent_inverse.copy()
+        strand.matrix_world = source.matrix_world @ Matrix.Translation(curve_tools.corkscrew_bend_axis_origin(source))
+        strand.color = source.color
+        strand.show_in_front = source.show_in_front
+        strand.hide_render = source.hide_render
+        props = strand.bbe_curve
+        for key in ('kind', 'radius', 'radius_taper', 'height', 'turns', 'points',
+                    'bend_enabled', 'bend_start', 'bend_radius', 'bend_angle', 'keep_side_outward', 'linked_handles'):
+            setattr(props, key, getattr(source.bbe_curve, key))
+        phase = (source.bbe_curve.strand_phase + 180) % 360
+        props.strand_phase = phase if phase <= 180 else phase - 360
+        # Preserve hand-edited knots and handles relative to the procedural
+        # baseline. Distribution caches and follower ownership belong to the source.
+        for key in ('bbe_curve_baseline', 'bbe_curve_handle_baseline', 'bbe_curve_reflected_z', curve_tools.curve_winding.TILT_KEY):
+            if key in source:
+                strand[key] = source[key]
+        strand['bbe_easy_curve'] = True
+        curve_tools.rebuild(strand)
+    except Exception:
+        bpy.data.objects.remove(strand, do_unlink=True)
+        if data.users == 0:
+            bpy.data.curves.remove(data)
+        raise
+    choose(context, [strand])
+    curve_tools.open_viewport_controls(context, strand)
+    context.scene.nms_properties.set_active_obect(strand)
+    return strand
+
+
 class BBE_OT_studio_action(bpy.types.Operator):
     bl_idname='bbe.studio_action';bl_label='Curve Studio';bl_options={'REGISTER','UNDO'}
     action:bpy.props.StringProperty()
@@ -385,6 +449,9 @@ class BBE_OT_studio_action(bpy.types.Operator):
         return {'CHILDREN':'Edit all objects on this curve; click one object afterward to adjust it alone',
           'NATIVE':'Keep your Blender tool and gizmos instead of switching to simplified Move, Rotate or Scale controls',
           'PARENT':'Return to shaping the curve', 'ALL':'Select all objects on this curve',
+          'CENTER_ON_PATH':'Place the visible centers of existing copies on their path stations and rotate around those centers',
+          'WINDING_ROLL':'Keep the initial face pointing outward around the corkscrew and through its bend',
+          'OPPOSITE_STRAND':'Create a separate guide half a turn around the same hook for a second stripe',
           'DUPLICATE':'Repeat the selected parts together along the curve',
           'WORLD':'World axes: use the same scene directions for every object',
           'LOCAL':'Local axes: use the objects own directions',
@@ -418,6 +485,27 @@ class BBE_OT_studio_action(bpy.types.Operator):
             else: select_children(context, obj)
         elif a=='PARENT':select_parent(context,obj)
         elif a in {'CHILDREN','ALL'}:select_children(context,obj)
+        elif a == 'CENTER_ON_PATH':
+            if not can_center_on_path(obj):
+                return {'CANCELLED'}
+            from .utils import curve_pivot
+            meshes = {}
+            children = curve.get_all_curve_children(obj) or []
+            centered = [child for child in children if curve_pivot.center_follower(child, meshes)]
+            if centered:
+                from .cable_connections import rebind_centered_devices
+                rebind_centered_devices(centered)
+            if children and 'GroupID' in children[0]:
+                from .group import Group
+                obj[curve.Curve.PROP_GROUP_CHILD_CACHE] = children[0][Group.PROP_CHILD_CACHE]
+            obj[curve_pivot.GUIDE_CENTERED] = True
+            context.view_layer.update()
+        elif a == 'WINDING_ROLL' and obj.bbe_curve.kind == 'HELIX':
+            obj.bbe_curve.keep_side_outward = not obj.bbe_curve.keep_side_outward
+        elif a == 'OPPOSITE_STRAND':
+            if obj.bbe_curve.kind != 'HELIX':
+                return {'CANCELLED'}
+            add_opposite_strand(context, obj)
         elif a=='DUPLICATE':
             if context.scene.nms_build_tool.duplicate_along_curve(10, 1) == {'CANCELLED'}:
                 return {'CANCELLED'}
@@ -537,6 +625,8 @@ def register():
 
 
 def unregister():
+    global _length_cache
+    _length_cache = None
     for handlers, callback in _handlers:
         handlers.remove(callback)
     if bpy.app.timers.is_registered(watch_transforms):

@@ -1,5 +1,6 @@
 """Object-mode curve editing, parametric guides and persistent viewport controls."""
 from . import curve_links
+from . import curve_winding
 from . import i18n, curve_distribution as distribution
 import math
 import json
@@ -15,6 +16,7 @@ from .curve_shapes import SHAPES, shape_points, resample_offsets
 _building = False
 _drawing = {}
 _anchors = {}
+_bend_panels = {}
 # Window-local editing intent. Do not store this in a project or in preferences.
 _viewport_sessions = {}
 _hidden_sessions = {}
@@ -86,7 +88,7 @@ def viewport_curve(context):
     key = window.as_pointer()
     session = _viewport_sessions.get(key)
     guide = active_curve(context)
-    if guide is not None:
+    if guide is not None and not guide.hide_viewport:
         selected = _session_key(window, guide.session_uid)
         if session == selected:
             return guide
@@ -138,6 +140,7 @@ def editable(obj):
 
 
 def refresh(obj):
+    curve_winding.update(obj)
     for key in ('val_data', 'total_length'):
         if key in obj:
             del obj[key]
@@ -162,10 +165,22 @@ def own_data(obj):
         obj.data = obj.data.copy()
 
 
+def corkscrew_bend_axis_origin(obj):
+    """Local center of the first winding, including a Start Curve Here anchor."""
+    if obj.get('bbe_curve_start_at_origin'):
+        p = obj.bbe_curve
+        phase = math.radians(p.strand_phase)
+        return Vector((-p.radius*math.cos(phase), -p.radius*math.sin(phase), 0))
+    return Vector((0, 0, 0))
+
+
 def preset_points(obj):
     p = obj.bbe_curve
     points,closed=shape_points(p.kind,p.radius,p.width,p.height,p.turns,p.sweep,p.points,
-                               radius_taper=p.radius_taper if p.kind=='HELIX' else 0)
+                               radius_taper=p.radius_taper if p.kind=='HELIX' else 0,
+                               bend_enabled=p.bend_enabled, bend_start=p.bend_start,
+                               bend_radius=p.bend_radius, bend_angle=p.bend_angle,
+                               strand_phase=p.strand_phase)
     if obj.get('bbe_curve_reflected_z'):
         points = [tuple((x, y, -z) for x, y, z in record) for record in points]
     if obj.get('bbe_curve_start_at_origin'):
@@ -191,7 +206,9 @@ def rebuild(obj, reset=False):
         profiles=[]
         if not reset and obj.data.splines and len(old)==len(obj.data.splines[0].bezier_points):
             offsets=[tuple(a-b for a,b in zip(bp.co,co)) for bp,co in zip(obj.data.splines[0].bezier_points,old)]
-            profiles=[(bp.radius,bp.tilt) for bp in obj.data.splines[0].bezier_points]
+            previous_roll = obj.get(curve_winding.TILT_KEY, ())
+            profiles = [(bp.radius, bp.tilt - (previous_roll[i] if i < len(previous_roll) else 0))
+                        for i, bp in enumerate(obj.data.splines[0].bezier_points)]
             if len(old_handles)==len(old):
                 for bp,co,handles in zip(obj.data.splines[0].bezier_points,old,old_handles):
                     left_offsets.append(tuple(bp.handle_left-bp.co-(Vector(handles[0])-Vector(co))))
@@ -210,6 +227,7 @@ def rebuild(obj, reset=False):
             bp.radius,bp.tilt=profile
         obj['bbe_curve_baseline']=json.dumps([p[0] for p in points])
         obj['bbe_curve_handle_baseline']=json.dumps([(p[1],p[2]) for p in points])
+        obj.pop(curve_winding.TILT_KEY, None)
         p.selected=min(p.selected,len(points)-1)
         obj['bbe_easy_curve']=True
         refresh(obj)
@@ -220,6 +238,33 @@ def rebuild(obj, reset=False):
 def parameter_changed(self,context):
     if self.id_data.type=='CURVE' and self.id_data.get('bbe_easy_curve'):
         rebuild(self.id_data)
+
+
+def bend_winding_radius(props, end_fraction):
+    """Largest winding radius between the bend start and end, including taper."""
+    fraction = props.bend_start / 100
+    if props.radius_taper < 0:
+        fraction = end_fraction
+    return props.radius * (1 - fraction * props.radius_taper / 100)
+
+
+def bend_can_fold(props):
+    if not props.bend_enabled or props.bend_angle == 0 or props.bend_start == 100 or props.height == 0:
+        return False
+    end = min(1.0, props.bend_start / 100 + math.radians(props.bend_angle) * props.bend_radius / abs(props.height))
+    return props.bend_radius < bend_winding_radius(props, end)
+
+
+def bend_enabled_changed(self, context):
+    if self.kind == 'HELIX' and not self.is_property_set('bend_radius'):
+        # Give a fresh hook clearance around its inner winding. Make the choice
+        # once so adjusting the winding or reopening an authored bend keeps it.
+        radius = self.bend_radius
+        if self.bend_enabled:
+            radius = max(radius, 1.25 * bend_winding_radius(self, 1.0))
+        self.bend_radius = radius
+        return  # The radius update already rebuilt the guide.
+    parameter_changed(self, context)
 
 
 def radius_taper_get(self):
@@ -286,6 +331,18 @@ class BBE_PG_curve(bpy.types.PropertyGroup):
     width: bpy.props.FloatProperty(name='Width / end radius',default=2,min=.01,soft_max=40,update=parameter_changed)
     height: bpy.props.FloatProperty(name='Height',default=8,soft_min=-30,soft_max=30,update=parameter_changed)
     turns: bpy.props.FloatProperty(name='Turns',default=2,min=.1,max=12,update=parameter_changed)
+    keep_side_outward: bpy.props.BoolProperty(name='Keep side outward', default=False,
+        description='Keep the same side of each copy facing away from the corkscrew centerline, using the first copy as the reference',
+        update=parameter_changed)
+    bend_enabled: bpy.props.BoolProperty(name='Bend corkscrew', default=False, update=bend_enabled_changed)
+    bend_start: bpy.props.FloatProperty(name='Bend start', description='Distance along the height where the centerline starts turning, in percent',
+        subtype='PERCENTAGE', default=55, min=0, max=100, update=parameter_changed)
+    bend_radius: bpy.props.FloatProperty(name='Bend radius', description='Radius of the centerline turn in meters',
+        default=2, min=.01, soft_max=20, update=parameter_changed)
+    bend_angle: bpy.props.FloatProperty(name='Bend angle', description='Degrees to turn before continuing straight, up to the remaining length',
+        default=180, min=0, max=180, update=parameter_changed)
+    strand_phase: bpy.props.FloatProperty(name='Strand phase', description='Rotate the winding around the shared centerline in degrees',
+        default=0, min=-360, max=360, update=parameter_changed)
     sweep: bpy.props.FloatProperty(name='Arc angle',default=120,min=1,max=359,update=parameter_changed)
     free_count: bpy.props.IntProperty(name='Control points',min=2,max=512,soft_max=64,
         get=lambda p: len(active_bezier(p.id_data).bezier_points) if active_bezier(p.id_data) else 2,
@@ -384,7 +441,18 @@ def parameters(obj):
     return values
 
 
+BEND_FIELDS = (('bend_start', 'Bend start'), ('bend_radius', 'Hook radius'),
+               ('bend_angle', 'Bend angle'), ('strand_phase', 'Stripe phase'))
+
+
+def bend_panel_open(context, obj):
+    return (obj and obj.bbe_curve.kind == 'HELIX' and obj.bbe_curve.bend_enabled
+            and _bend_panels.get(context.area.as_pointer()) == obj.session_uid)
+
+
 def new_curve(context,kind):
+    if context.scene.get('bbe_guides_hidden'):
+        bpy.ops.bbe.curve_visibility()
     data=bpy.data.curves.new('BBE Curve','CURVE');data.dimensions='3D';data.resolution_u=16
     data.bevel_depth=.018;data.bevel_resolution=2
     data.twist_mode='MINIMUM' if kind=='HELIX' else 'Z_UP'
@@ -393,6 +461,8 @@ def new_curve(context,kind):
     obj.location=context.scene.cursor.location
     obj.color=(.15,.8,1,1);obj.show_in_front=True;obj.hide_render=True
     obj.bbe_curve.kind=kind
+    if kind == 'HELIX':
+        obj.bbe_curve.keep_side_outward = True
     if kind in {'CIRCLE','ELLIPSE'}:obj.bbe_curve.points=8
     elif kind in {'ARC','HALF'}:obj.bbe_curve.points=5
     elif kind=='LINE':obj.bbe_curve.points=4;obj.bbe_curve.width=8
@@ -421,6 +491,53 @@ class BBE_OT_curve_add(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class BBE_OT_bind_parts_to_curve(bpy.types.Operator):
+    bl_idname = 'bbe.bind_parts_to_curve'
+    bl_label = 'Attach Parts to Curve'
+    bl_description = 'Fit a 3D guide through the selected parts. Drag its points to bend their arrangement'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT' and bool(context.selected_objects)
+
+    def execute(self, context):
+        from . import curve_bind, curve_studio
+        try:
+            guide = curve_bind.bind(context, list(context.selected_objects))
+        except ValueError as error:
+            self.report({'WARNING'}, str(error))
+            return {'CANCELLED'}
+        curve_studio.choose(context, [guide])
+        open_viewport_controls(context, guide)
+        context.scene.nms_properties.set_active_obect(guide)
+        return {'FINISHED'}
+
+
+class BBE_OT_release_bound_parts(bpy.types.Operator):
+    bl_idname = 'bbe.release_bound_parts'
+    bl_label = 'Release Parts'
+    bl_description = 'Keep the current positions of the parts and remove their bend guide'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        guide = active_curve(context)
+        return context.mode == 'OBJECT' and guide is not None and guide.get('bbe_bound_parts', False)
+
+    def execute(self, context):
+        from . import curve_bind, curve_studio
+        try:
+            parts = curve_bind.detach(context, active_curve(context))
+        except ValueError as error:
+            self.report({'WARNING'}, str(error))
+            return {'CANCELLED'}
+        curve_studio.choose(context, parts)
+        if parts:
+            context.scene.nms_properties.set_active_obect(parts[0])
+        return {'FINISHED'}
+
+
 def plane_hit(context,event,origin,normal):
     xy=(event.mouse_region_x,event.mouse_region_y)
     start=view.region_2d_to_origin_3d(context.region,context.region_data,xy)
@@ -430,7 +547,7 @@ def plane_hit(context,event,origin,normal):
 
 def control_plane_normal(obj):
     """World normal of a flat guide; None leaves spatial curves unrestricted."""
-    if not obj.get('bbe_easy_curve') or obj.bbe_curve.kind=='HELIX':return None
+    if obj.get('bbe_bound_parts') or not obj.get('bbe_easy_curve') or obj.bbe_curve.kind=='HELIX':return None
     if obj.bbe_curve.kind!='FREE' or obj.get('bbe_curve_draw_plane'):
         normal=Vector((0,0,1))
     else:
@@ -555,6 +672,63 @@ class BBE_OT_curve_drag_point(bpy.types.Operator):
                 refresh(self.obj)
         if event.type=='LEFTMOUSE' and event.value=='RELEASE':
             context.area.header_text_set(None);return {'FINISHED'}
+        return {'RUNNING_MODAL'}
+
+
+def bend_axis(obj):
+    origin = obj.matrix_world @ corkscrew_bend_axis_origin(obj)
+    height = obj.bbe_curve.height * (-1 if obj.get('bbe_curve_reflected_z') else 1)
+    return origin, obj.matrix_world.to_3x3() @ Vector((0, 0, height))
+
+
+class BBE_OT_curve_drag_bend(bpy.types.Operator):
+    bl_idname = 'bbe.curve_drag_bend'
+    bl_label = 'Move Bend Start'
+    bl_description = 'Drag along the shaft to reposition the start of the hook'
+    bl_options = {'REGISTER', 'UNDO', 'BLOCKING'}
+    owner: bpy.props.StringProperty()
+
+    def invoke(self, context, event):
+        obj = context.scene.objects.get(self.owner)
+        if not editable(obj) or not bend_panel_open(context, obj):
+            return {'CANCELLED'}
+        origin, self.axis = bend_axis(obj)
+        if self.axis.length < 1e-6:
+            return {'CANCELLED'}
+        self.start = obj.bbe_curve.bend_start
+        self.point = origin + self.axis * (self.start / 100)
+        press = press_position(context, event)
+        self.mouse_y = press.mouse_region_y
+        direction = view.region_2d_to_vector_3d(context.region, context.region_data,
+                                                (press.mouse_region_x, press.mouse_region_y))
+        # This drag plane contains the shaft, including in perspective views.
+        self.normal = direction - direction.project(self.axis)
+        self.anchor = (plane_hit(context, press, self.point, self.normal)
+                       if self.normal.length_squared > .01 else None)
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def modal(self, context, event):
+        obj = context.scene.objects.get(self.owner)
+        if not editable(obj):
+            return {'CANCELLED'}
+        if event.type in {'ESC', 'RIGHTMOUSE'}:
+            obj.bbe_curve.bend_start = self.start
+            return {'CANCELLED'}
+        if event.type in {'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE', 'LEFTMOUSE'}:
+            if self.anchor is None:
+                # End-on view: vertical travel of one viewport height spans the shaft.
+                delta = (event.mouse_region_y - self.mouse_y) / max(1, context.region.height)
+            else:
+                hit = plane_hit(context, event, self.point, self.normal)
+                if hit is not None:
+                    delta = (hit - self.anchor).dot(self.axis) / self.axis.length_squared
+                else:
+                    delta = (obj.bbe_curve.bend_start - self.start) / 100
+            obj.bbe_curve.bend_start = self.start + delta * (10 if event.shift else 100)
+            context.area.tag_redraw()
+        if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+            return {'FINISHED'}
         return {'RUNNING_MODAL'}
 
 
@@ -683,14 +857,22 @@ class BBE_OT_curve_action(bpy.types.Operator):
                 'ADD':'Insert after the selected diamond point; converts the preset to a free curve',
                 'REMOVE':'Remove the selected diamond point; converts the preset to a free curve',
                 'LINK':'On: the opposite handle follows to keep a smooth bend. Off: move each handle independently',
+                'EDIT_BEND':'Bend the corkscrew around a smooth hook and adjust its stripes',
+                'BEND_BACK':'Return to the main curve controls',
+                'STRAIGHTEN':'Remove the bend and keep the corkscrew winding',
                 'SELECT':'Select the curve that controls these objects'}.get(properties.action,'Edit curve')
     def execute(self,context):
         obj=active_curve(context)
         if not editable(obj):return {'CANCELLED'}
         if self.action == 'SHOW_CONTROLS':
             open_viewport_controls(context, obj)
+            if obj.get('bbe_repeat_kind') in {'AXIS', 'EDGE'}:
+                from . import duplication_tools
+                duplication_tools.track_repeat(context, obj)
             return {'FINISHED'}
         if self.action == 'HIDE_CONTROLS':
+            if obj.get('bbe_repeat_kind') in {'AXIS', 'EDGE'}:
+                return bpy.ops.bbe.finish_repeat(guide_name=obj.name)
             key = context.window.as_pointer()
             _viewport_sessions.pop(key, None)
             _hidden_sessions[key] = _session_key(context.window, obj.session_uid)
@@ -701,6 +883,21 @@ class BBE_OT_curve_action(bpy.types.Operator):
                     area.tag_redraw()
             return {'FINISHED'}
         p=obj.bbe_curve
+        if self.action in {'EDIT_BEND', 'BEND_BACK', 'STRAIGHTEN'}:
+            if p.kind != 'HELIX':
+                return {'CANCELLED'}
+            area = context.area.as_pointer()
+            if self.action == 'EDIT_BEND':
+                if not p.bend_enabled:
+                    p.bend_enabled = True
+                _bend_panels[area] = obj.session_uid
+                open_viewport_controls(context, obj)
+            else:
+                _bend_panels.pop(area, None)
+                if self.action == 'STRAIGHTEN':
+                    p.bend_enabled = False
+            context.area.tag_redraw()
+            return {'FINISHED'}
         if self.action=='LINK':
             p.linked_handles=not p.linked_handles
             for window in context.window_manager.windows:
@@ -748,6 +945,10 @@ class BBE_OT_curve_value(bpy.types.Operator):
     def description(cls,context,properties):
         if properties.field=='radius_taper':
             return 'Winding radius: 0% keeps equal ends; 50% halves the end; 100% closes to a point. Negative values widen it. Click the value to type a percentage'
+        if properties.field=='strand_phase':
+            return 'Rotate the winding around its centerline. A 180 degree offset places a stripe on the opposite side'
+        if properties.field=='bend_start':
+            return 'Set the start of the hook as a percentage of the shaft length, or drag the Bend start marker'
         return cls.bl_description
     field:bpy.props.StringProperty()
     track_x:bpy.props.FloatProperty(options={'HIDDEN'})
@@ -777,7 +978,7 @@ class BBE_OT_curve_value(bpy.types.Operator):
         self.limits=slider_range(self.obj,self.field)
         self.step=.01 if self.field=='turns' else .5 if self.field=='sweep' else max(.01,abs(self.start)*.005)
         if self.field in {'objects_count','control_count'}:self.step=.1
-        if self.field in {'twist','radius_taper'}:self.step=1
+        if self.field in {'twist','radius_taper','bend_angle','strand_phase'}:self.step=1
         press=press_position(context,event)
         self.on_track=self.track_width>0 and abs(press.mouse_region_y-self.track_y)<=12*context.preferences.system.ui_scale
         if self.on_track:value_set(self.obj,self.field,self.slider_value(self.mouse),self.point_source)
@@ -890,6 +1091,10 @@ def helper_parameters(obj):
 
 
 def slider_range(obj,field):
+    if field == 'bend_start':return 0,100
+    if field == 'bend_angle':return 0,180
+    if field == 'strand_phase':return min(-180, obj.bbe_curve.strand_phase), max(180, obj.bbe_curve.strand_phase)
+    if field == 'bend_radius':return .01, max(2, abs(obj.bbe_curve.height) / 2, obj.bbe_curve.bend_radius)
     if field=='control_count':
         return (3 if active_bezier(obj).use_cyclic_u else 2, max(64,value_get(obj,field))) if obj.bbe_curve.kind=='FREE' else (4,128)
     if field=='distance' or (field=='spacing' and obj.get('bbe_repeat_kind') in {'AXIS','EDGE'} and not obj.data.splines[0].use_cyclic_u):
@@ -929,13 +1134,21 @@ def draw_controls(layout,context):
     join_row = layout.row()
     join_row.operator_context = 'INVOKE_REGION_WIN'
     join_row.menu('BBE_MT_curve_connections',text='Curve Connections',icon='LINKED')
+    layout.operator('bbe.bind_parts_to_curve', **icons.ui_icon('LINKED'))
+    if BBE_OT_reconnect_curve.poll(context):
+        layout.operator('bbe.reconnect_curve',**icons.ui_icon('LINKED'))
     layout.operator('object.nms_duplicate_along_curve',**icons.ui_icon('MOD_DASH'))
     obj=active_curve(context)
     if obj is None:
         layout.label(text='Select a curve or its linked object to edit.',**icons.ui_icon('INFO'));return
     row = layout.row(align=True)
     row.label(text=obj.name,**icons.ui_icon('MOD_DASH'))
-    row.operator('object.nms_curve_delete', text='Delete Curve', icon='TRASH')
+    if obj.get('bbe_repeat_kind') in {'AXIS', 'EDGE'}:
+        row.operator('bbe.finish_repeat', icon='CHECKMARK').guide_name = obj.name
+    elif obj.get('bbe_bound_parts'):
+        row.operator('bbe.release_bound_parts', icon='UNLINKED')
+    else:
+        row.operator('object.nms_curve_delete', text='Delete Curve', icon='TRASH')
     shown = context.scene.bbe_curve_helper and viewport_curve(context) == obj
     control = layout.operator('bbe.curve_action', text='Hide Viewport Controls' if shown else 'Edit in Viewport',
                               **icons.ui_icon('HIDE_ON' if shown else 'MOD_DASH'))
@@ -945,6 +1158,15 @@ def draw_controls(layout,context):
         for field,label in parameters(obj):
             if field!='control_count':layout.prop(obj.bbe_curve,field,text=label)
         layout.prop(obj.bbe_curve,'points',slider=True)
+        if obj.bbe_curve.kind == 'HELIX':
+            layout.prop(obj.bbe_curve, 'keep_side_outward')
+            layout.prop(obj.bbe_curve, 'bend_enabled', text='Bend corkscrew')
+            if obj.bbe_curve.bend_enabled:
+                for field, label in BEND_FIELDS:
+                    layout.prop(obj.bbe_curve, field, text=label)
+                if bend_can_fold(obj.bbe_curve):
+                    layout.label(text='Inner winding can fold. Widen the hook.', icon='INFO')
+                layout.operator('bbe.studio_action', text='Add opposite strand').action = 'OPPOSITE_STRAND'
         layout.operator('bbe.curve_action',text='Reset Shape',**icons.ui_icon('LOOP_BACK')).action='RESET'
     if obj.bbe_curve.kind=='FREE' and active_bezier(obj):
         layout.prop(obj.bbe_curve,'free_count',slider=True)
@@ -955,6 +1177,9 @@ def draw_controls(layout,context):
     row.operator('bbe.curve_action',text='Remove Point',**icons.ui_icon('REMOVE')).action='REMOVE'
     layout.label(text='Diamonds move points; round tips shape bends.')
     if curve_links.has_followers(obj):
+        from .curve_studio import can_center_on_path
+        if can_center_on_path(obj):
+            layout.operator('bbe.studio_action', text='Center copies on path').action = 'CENTER_ON_PATH'
         layout.prop(obj.bbe_curve,'taper',slider=True)
         layout.prop(obj.bbe_curve,'twist',slider=True)
         props=context.scene.nms_properties
@@ -968,27 +1193,33 @@ def draw_controls(layout,context):
         layout.operator('object.nms_duplicate',text='Duplicate',**icons.ui_icon('DUPLICATE'))
 
 
-def card_rect(context):
+def card_rect(context, obj=None):
     scale=context.preferences.system.ui_scale
     width=312*scale
     from .curve_studio import child_mode
-    obj=active_curve(context)
+    if obj is None:obj=active_curve(context)
     if context.scene.as_pointer() in _drawing:
         height=244
+    elif obj and obj.get('bbe_bound_parts'):
+        height=250
     elif obj and obj.get('bbe_repeat_kind')=='AXIS':
         height=470
     elif child_mode(context,obj):
         height=674 if obj.get('bbe_repeat_kind')=='EDGE' else 582
+    elif bend_panel_open(context, obj):
+        height=177+46*len(BEND_FIELDS)
     else:
         height=310+46*len(parameters(obj) if obj and obj.get('bbe_easy_curve') else [])
+        if obj and obj.bbe_curve.kind == 'HELIX':
+            height+=68
     height*=scale
     x,y=_anchors.get(context.area.as_pointer(),(64*scale,context.region.height-250*scale))
     x=max(8,min(x,context.region.width-width-8));y=max(height+8,min(y,context.region.height-12))
     return x,y-height,width,height
 
 
-def in_card(context,x,y):
-    a,b,w,h=card_rect(context)
+def in_card(context,x,y,rect=None):
+    a,b,w,h=rect if rect is not None else card_rect(context)
     return a<=x<=a+w and b<=y<=b+h
 
 
@@ -1017,7 +1248,7 @@ class BBE_GGT_curve_controls(bpy.types.GizmoGroup):
     def setup(self,context):
         self.card=self.gizmos.new('BBE_GT_curve_widget');self.card.hide_select=True
         self.card.style='CARD'
-        self.buttons=[];self.points=[];self.button_ops={}
+        self.buttons=[];self.points=[];self.button_ops={};self.point_targets={}
     def button(self,index,label,operator,x,y,w,props=None,style='BUTTON',height=28):
         while len(self.buttons)<=index:
             g=self.gizmos.new('BBE_GT_curve_widget');g.use_tooltip=True;self.buttons.append(g)
@@ -1041,16 +1272,18 @@ class BBE_GGT_curve_controls(bpy.types.GizmoGroup):
         # Hiding a live gizmo clears its hover before the following click.
         # Hide only controls absent from the finished layout.
         self.used_buttons=set();self.point_count=0
-        x,y,w,h=card_rect(context)
+        x,y,w,h=card_rect(context,obj)
         self.card.matrix_basis=Matrix.Translation((x,y,0))
         self.card.width=w;self.card.height=h;self.card.scale=scale
         state=_drawing.get(context.scene.as_pointer())
         from . import curve_studio,curve_widgets
         curve_widgets.update_theme(context)
-        children_screen=curve_studio.child_mode(context,obj)
+        bound_guide = bool(obj.get('bbe_bound_parts'))
+        children_screen=curve_studio.child_mode(context,obj) and not bound_guide
+        editing_bend=bend_panel_open(context,obj) and not children_screen and state is None
         axis_repeat=obj.get('bbe_repeat_kind')=='AXIS' and state is None
         edge_repeat=obj.get('bbe_repeat_kind')=='EDGE' and state is None
-        header=self.button(0,'DUPLICATE ALONG EDGE PATH' if edge_repeat else 'DUPLICATE ALONG AXIS' if axis_repeat else 'DRAW A CURVE' if state else 'CURVE STUDIO · CHILDREN' if children_screen else 'CURVE STUDIO · PARENT','bbe.curve_move_card',
+        header=self.button(0,'DUPLICATE ALONG EDGE PATH' if edge_repeat else 'DUPLICATE ALONG AXIS' if axis_repeat else 'DRAW A CURVE' if state else 'CURVE STUDIO · BEND' if editing_bend else 'CURVE STUDIO · CHILDREN' if children_screen else 'CURVE STUDIO · BEND PARTS' if bound_guide else 'CURVE STUDIO · PARENT','bbe.curve_move_card',
                            x+8*scale,y+h-54*scale,w-16*scale,style='AXIS_HEADER' if axis_repeat else 'EDGE_HEADER' if edge_repeat else 'HEADER',height=46)
         header.subtitle=i18n.interface('Copies along the selected edges' if children_screen else 'Edit path points') if edge_repeat else i18n.interface('Repeat the selected parts in a straight line') if axis_repeat else i18n.interface('Click points. Watch the curve take shape.') if state else obj.name[:32]
         lines=[(16*scale,14*scale,'Drag points or handles  /  Shift: fine  /  X Y Z: axis',curve_widgets.MUTED)]
@@ -1074,6 +1307,7 @@ class BBE_GGT_curve_controls(bpy.types.GizmoGroup):
                 yy=y+h-175*scale
             fields=([('objects_count','Copies'),('spacing','Spacing (m)'),('radius_multiplier','Object size'),('taper','Taper'),('twist','Twist along curve')]
                     if children_screen or axis_repeat else parameters(obj) if obj.get('bbe_easy_curve') else [])
+            if editing_bend:fields=BEND_FIELDS
             if edge_repeat and children_screen:fields[-1]=('twist','Spin along path')
             if axis_repeat:fields[-1]=('twist','Spin around axis')
             if (children_screen or axis_repeat) and obj.get('bbe_repeat_kind'):fields.insert(2,('distance','Distance (m)'))
@@ -1089,16 +1323,28 @@ class BBE_GGT_curve_controls(bpy.types.GizmoGroup):
                 g=self.button(index,label,'bbe.curve_value',x+18*scale,yy,w-36*scale,
                     {'field':field,'track_x':x+24*scale,'track_width':w-48*scale,'track_y':yy+10*scale},style='SLIDER',height=44)
                 g.value=f'{value:.0f}' if field in {'objects_count','control_count'} else f'{value:.2f}'
-                if field in {'taper','radius_taper'}:g.value=f'{value:.1f}%'
-                if field=='twist':g.value=f'{value:.1f}°'
+                if field in {'taper','radius_taper','bend_start'}:g.value=f'{value:.1f}%'
+                if field in {'twist','bend_angle','strand_phase'}:g.value=f'{value:.1f}°'
                 g.fraction=(value-lo)/(hi-lo);index+=1;yy-=46*scale
             def action(label,action,dx,dy,width=138,enabled=False,style='BUTTON',height=28,value=''):
                 nonlocal index
                 g=self.button(index,label,'bbe.studio_action',x+dx*scale,y+dy*scale,width*scale,{'action':action},style=style,height=height)
                 g.enabled=enabled;g.value=value;index+=1
             if axis_repeat:
-                action('Select Copies','ALL',14,23,284)
+                action('Select Copies','ALL',14,23,138)
+                self.button(index,'Finish Repeat','bbe.finish_repeat',x+160*scale,y+23*scale,138*scale,
+                            {'guide_name':obj.name},style='PRIMARY')
+                index+=1
                 lines=[]
+            elif bound_guide:
+                for n, (label, command) in enumerate((('Add point', 'ADD'), ('Remove point', 'REMOVE'))):
+                    self.button(index, label, 'bbe.curve_action', x+(14+n*146)*scale, y+99*scale,
+                                138*scale, {'action': command})
+                    index += 1
+                self.button(index, 'Release parts', 'bbe.release_bound_parts',
+                            x+14*scale, y+56*scale, w-28*scale)
+                index += 1
+                self.draw_points(context, obj)
             elif children_screen:
                 lines=[(16*scale,14*scale,'Drag gizmo  /  G R S, then type a value',curve_widgets.MUTED)]
                 action('Fill edge path' if edge_repeat else 'Fill entire curve','FILL',14,256)
@@ -1114,9 +1360,43 @@ class BBE_GGT_curve_controls(bpy.types.GizmoGroup):
                 action('Axes','AXES',14,148,284,local,style='SWITCH',value='Local' if local else 'Global')
                 each=context.scene.tool_settings.transform_pivot_point=='INDIVIDUAL_ORIGINS'
                 action('Pivot','PIVOT',14,114,284,each,style='SWITCH',value='Individual' if each else 'Median')
-                action('Select Copies' if edge_repeat else 'Select All Children','ALL',14,80,284,height=26)
-                action('Edit Edge Path' if edge_repeat else 'Edit Parent','PARENT',14,32,284,style='NAV',height=36)
+                if curve_studio.can_center_on_path(obj):
+                    action('Select All Children','ALL',14,80,138,height=26)
+                    action('Center on path','CENTER_ON_PATH',160,80,138,height=26)
+                else:
+                    action('Select Copies' if edge_repeat else 'Select All Children','ALL',14,80,284,height=26)
+                action('Edit Edge Path' if edge_repeat else 'Edit Parent','PARENT',14,32,138 if edge_repeat else 284,style='NAV',height=36)
+                if edge_repeat:
+                    self.button(index,'Finish Repeat','bbe.finish_repeat',x+160*scale,y+32*scale,138*scale,
+                                {'guide_name':obj.name},style='PRIMARY',height=36)
+                    index+=1
+            elif editing_bend:
+                p=obj.bbe_curve
+                available=math.degrees(abs(p.height)*(1-p.bend_start/100)/p.bend_radius)
+                tight = bend_can_fold(p)
+                fit_hint = ('Fits {angle}° · Start lower or increase height.' if tight else
+                            'Fits {angle}° · Start lower or reduce hook radius.')
+                hint=(i18n.interface(fit_hint).format(angle=round(available))
+                      if available+.05<p.bend_angle else 'Drag Bend start along the shaft.')
+                lines=[(16*scale,16*scale,hint,curve_widgets.MUTED)]
+                if tight:
+                    lines.append((16*scale,31*scale,'Inner winding can fold. Widen the hook.',curve_widgets.TEXT))
+                action('Add opposite strand','OPPOSITE_STRAND',14,86,284,style='PRIMARY')
+                for n,(label,command) in enumerate((('Back to curve','BEND_BACK'),('Straighten','STRAIGHTEN'))):
+                    self.button(index,label,'bbe.curve_action',x+(14+n*146)*scale,y+46*scale,
+                                138*scale,{'action':command})
+                    index+=1
+                self.draw_bend_marker(context,obj,(x,y,w,h))
             else:
+                if obj.bbe_curve.kind == 'HELIX':
+                    outward = self.button(index,'Keep side outward','bbe.studio_action',x+14*scale,y+270*scale,
+                                          w-28*scale,{'action':'WINDING_ROLL'},style='SWITCH')
+                    outward.enabled=obj.bbe_curve.keep_side_outward
+                    index+=1
+                    self.button(index,'Edit bend' if obj.bbe_curve.bend_enabled else 'Bend corkscrew…',
+                                'bbe.curve_action',x+14*scale,y+236*scale,w-28*scale,
+                                {'action':'EDIT_BEND'},style='NAV')
+                    index+=1
                 for n,(label,a) in enumerate([('Smooth curve','SMOOTH'),('Open / Close','CLOSED'),('+  Add point','ADD'),('-  Remove point','REMOVE')]):
                     self.button(index,label,'bbe.curve_action',x+(14+146*(n%2))*scale,y+(202-34*(n//2))*scale,
                                 138*scale,{'action':a});index+=1
@@ -1128,10 +1408,15 @@ class BBE_GGT_curve_controls(bpy.types.GizmoGroup):
                        style='NAV' if curve_links.has_followers(obj) else 'PRIMARY',height=34)
                 if curve_links.has_followers(obj):
                     self.button(index,'Duplicate set','object.nms_duplicate',x+14*scale,y+66*scale,138*scale);index+=1
-                    action('Unlink objects','DETACH',160,66)
+                    if edge_repeat:
+                        self.button(index,'Finish Repeat','bbe.finish_repeat',x+160*scale,y+66*scale,138*scale,
+                                    {'guide_name':obj.name},style='PRIMARY')
+                        index+=1
+                    else:
+                        action('Unlink objects','DETACH',160,66)
                 else:lines.append((16*scale,74*scale,'Select parts + this curve to create copies.',curve_widgets.MUTED))
                 self.button(index,'Curve Connections','bbe.curve_connections',x+14*scale,y+32*scale,w-28*scale,height=28)
-                self.draw_points(context,obj)
+                self.draw_points(context,obj,(x,y,w,h))
         for i,g in enumerate(self.buttons):
             hidden=i not in self.used_buttons
             if g.hide!=hidden:g.hide=hidden
@@ -1139,25 +1424,48 @@ class BBE_GGT_curve_controls(bpy.types.GizmoGroup):
             hidden=i>=self.point_count
             if g.hide!=hidden:g.hide=hidden
         self.card.lines=tuple(lines);self.card.children=tuple(self.buttons)
+    def draw_bend_marker(self,context,obj,rect=None):
+        origin, axis=bend_axis(obj)
+        point=origin+axis*(obj.bbe_curve.bend_start/100)
+        xy=view.location_3d_to_region_2d(context.region,context.region_data,point)
+        if xy is None or not (0<xy.x<context.region.width and 0<xy.y<context.region.height) or in_card(context,xy.x,xy.y,rect):
+            return
+        if not self.points:
+            self.points.append(self.gizmos.new('BBE_GT_curve_point'))
+        g=self.points[0]
+        self.point_count=1
+        g.hide=False;g.use_tooltip=True;g.scale=self.scale;g.bend=True
+        g.matrix_basis=Matrix.Translation((xy.x,xy.y,0))
+        target=(obj.name,'BEND')
+        if self.point_targets.get(0)!=target:
+            g.target_set_operator('bbe.curve_drag_bend').owner=obj.name
+            self.point_targets[0]=target
     def marker(self,context,obj,si,pi,part,xy,stem=None):
         i=self.point_count
         while len(self.points)<=i:
             g=self.gizmos.new('BBE_GT_curve_point');g.use_tooltip=True;self.points.append(g)
         g=self.points[i];self.point_count+=1
-        g.hide=False;g.scale=self.scale;g.handle=part!='POINT';g.stem=stem
+        g.hide=False;g.scale=self.scale;g.handle=part!='POINT';g.stem=stem;g.bend=False
         g.chosen=obj.bbe_curve.selected==pi and obj.bbe_curve.spline==si
         g.matrix_basis=Matrix.Translation((xy.x,xy.y,0))
-        op=g.target_set_operator('bbe.curve_drag_point');op.owner=obj.name;op.spline=si;op.index=pi;op.part=part
-    def draw_points(self,context,obj):
+        # The visible subset changes when panning or moving the card. Rebind
+        # only slots whose target changed, including switches to/from bend.
+        target=(obj.name,si,pi,part)
+        if self.point_targets.get(i)!=target:
+            op=g.target_set_operator('bbe.curve_drag_point');op.owner=obj.name;op.spline=si;op.index=pi;op.part=part
+            self.point_targets[i]=target
+    def draw_points(self,context,obj,rect=None):
         self.point_count=0
+        if rect is None:rect=card_rect(context,obj)
+        region,rv3d,world=context.region,context.region_data,obj.matrix_world
         def project(co):
-            xy=view.location_3d_to_region_2d(context.region,context.region_data,obj.matrix_world@co)
-            return xy if xy is not None and 0<xy.x<context.region.width and 0<xy.y<context.region.height and not in_card(context,*xy) else None
+            xy=view.location_3d_to_region_2d(region,rv3d,world@co)
+            return xy if xy is not None and 0<xy.x<region.width and 0<xy.y<region.height and not in_card(context,xy.x,xy.y,rect) else None
         # Handles only for the active point: dense guides remain readable.
         si=min(obj.bbe_curve.spline,max(0,len(obj.data.splines)-1))
         if obj.data.splines:
             spline=obj.data.splines[si]
-            if spline.type=='BEZIER':
+            if spline.type=='BEZIER' and spline.bezier_points:
                 pi=min(obj.bbe_curve.selected,len(spline.bezier_points)-1);bp=spline.bezier_points[pi]
                 center=project(bp.co)
                 if center is not None:
@@ -1176,7 +1484,7 @@ class BBE_GGT_curve_controls(bpy.types.GizmoGroup):
 def reset(*_):
     from . import curve_assembly
     curve_assembly.restore()
-    _anchors.clear();_drawing.clear()
+    _anchors.clear();_drawing.clear();_bend_panels.clear()
     # Old child-edit mode saved the guide with selection disabled.
     for obj in bpy.data.objects:
         if (obj.type == 'CURVE' and not obj.library and
@@ -1184,7 +1492,9 @@ def reset(*_):
             obj.hide_select=False
 
 
-CLASSES=(BBE_PG_curve,BBE_OT_curve_start_here,BBE_MT_curve_connections,BBE_OT_curve_connections,BBE_OT_connect_endpoints,BBE_OT_curve_add,BBE_OT_curve_drag_point,BBE_OT_curve_draw,BBE_OT_curve_draw_action,BBE_OT_curve_action,BBE_OT_curve_value,BBE_OT_curve_number,BBE_OT_curve_move_card,BBE_GGT_curve_controls)
+from .curve_reconnect import BBE_OT_reconnect_curve
+
+CLASSES=(BBE_PG_curve,BBE_OT_reconnect_curve,BBE_OT_curve_start_here,BBE_MT_curve_connections,BBE_OT_curve_connections,BBE_OT_connect_endpoints,BBE_OT_curve_add,BBE_OT_bind_parts_to_curve,BBE_OT_release_bound_parts,BBE_OT_curve_drag_point,BBE_OT_curve_drag_bend,BBE_OT_curve_draw,BBE_OT_curve_draw_action,BBE_OT_curve_action,BBE_OT_curve_value,BBE_OT_curve_number,BBE_OT_curve_move_card,BBE_GGT_curve_controls)
 def register():
     from . import curve_widgets,curve_studio,curve_surface
     curve_widgets.register();curve_studio.register()

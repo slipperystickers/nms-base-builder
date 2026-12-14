@@ -4050,7 +4050,7 @@
     },
     {
       "id": "BASE_SHELLWHITE",
-      "name": "Capilliary Shell",
+      "name": "Capillary Shell",
       "kind": "Product",
       "category": "Construction / Exotic Decorations",
       "object_ids": [
@@ -26392,6 +26392,44 @@
       ]
     },
     {
+      "id": "SWARM_TROPHY_G",
+      "name": "Prismatic Core",
+      "kind": "Product",
+      "category": "Expedition / Season 22",
+      "object_ids": [
+        "SWARM_TROPHY_G"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Expedition"
+      ],
+      "scope_note": "Learn the blueprint and unlock its expedition reward for this account.",
+      "account_field": "UnlockedSeasonRewards",
+      "account_id": "SWARM_TROPHY_G",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "SWARM_TROPHY_R",
+      "name": "Prismatic Core",
+      "kind": "Product",
+      "category": "Expedition / Season 22",
+      "object_ids": [
+        "SWARM_TROPHY_R"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Expedition"
+      ],
+      "scope_note": "Learn the blueprint and unlock its expedition reward for this account.",
+      "account_field": "UnlockedSeasonRewards",
+      "account_id": "SWARM_TROPHY_R",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
       "id": "SWARM_FLAG_R1",
       "name": "Royals Flag",
       "kind": "Product",
@@ -28267,6 +28305,21 @@
       "account_id": "BANNER_BLOB"
     },
     {
+      "id": "BANNER_REDDIT",
+      "name": "Banner Reddit",
+      "kind": "Product",
+      "category": "Quicksilver / Appearance",
+      "object_ids": [],
+      "unlock_field": "AccountWideSpecials",
+      "tags": [
+        "Quicksilver"
+      ],
+      "name_source": "Descriptive label; the native English name is absent",
+      "scope_note": "Unlock this Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "BANNER_REDDIT"
+    },
+    {
       "id": "SPEC_BUG_HAT3",
       "name": "Bioluminescent Headpiece",
       "kind": "Product",
@@ -28664,13 +28717,16 @@
       "kind": "Product",
       "category": "Quicksilver / Appearance",
       "object_ids": [],
-      "unlock_field": "AccountWideSpecials",
+      "unlock_field": "KnownProducts",
       "tags": [
         "Quicksilver"
       ],
-      "scope_note": "Unlock this Quicksilver item for this account.",
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
-      "account_id": "TRUCK_BODY02"
+      "account_id": "TRUCK_BODY02",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
     },
     {
       "id": "SPEC_FISH_HAT6",
@@ -29978,13 +30034,16 @@
       "kind": "Product",
       "category": "Quicksilver / Appearance",
       "object_ids": [],
-      "unlock_field": "AccountWideSpecials",
+      "unlock_field": "KnownProducts",
       "tags": [
         "Quicksilver"
       ],
-      "scope_note": "Unlock this Quicksilver item for this account.",
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
-      "account_id": "TITLE_SPOOKY1"
+      "account_id": "TITLE_SPOOKY1",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
     },
     {
       "id": "SPEC_TITLE21",
@@ -30048,13 +30107,16 @@
       "kind": "Product",
       "category": "Quicksilver / Appearance",
       "object_ids": [],
-      "unlock_field": "AccountWideSpecials",
+      "unlock_field": "KnownProducts",
       "tags": [
         "Quicksilver"
       ],
-      "scope_note": "Unlock this Quicksilver item for this account.",
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
-      "account_id": "TITLE_SPOOKY2"
+      "account_id": "TITLE_SPOOKY2",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
     },
     {
       "id": "SPEC_TITLE10",
@@ -31041,6 +31103,25 @@
       ]
     },
     {
+      "id": "DECAL_ATLASRISE",
+      "name": "Atlas Rises Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_ATLASRISE"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_ATLASRISE",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
       "id": "S_POSTER27",
       "name": "Atlas Seed Poster",
       "kind": "Product",
@@ -31150,6 +31231,25 @@
       "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
       "account_id": "BASE_DUSTPLANT1",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "DECAL_BEYOND",
+      "name": "Beyond Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_BEYOND"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_BEYOND",
       "extra_save_fields": [
         "KnownSpecials"
       ]
@@ -31784,6 +31884,25 @@
       "account_id": "TWITCH_FIREW07E"
     },
     {
+      "id": "BASE_HULK_04",
+      "name": "Centrifugal Weight",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "BASE_HULK_04"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "BASE_HULK_04",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
       "id": "BASE_SUBZPLANT8",
       "name": "Chillwood",
       "kind": "Product",
@@ -31817,6 +31936,25 @@
       "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
       "account_id": "BASE_HOUDINI1",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "DECAL_SWA_ATLAS",
+      "name": "Chromatic Distortion Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_SWA_ATLAS"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_SWA_ATLAS",
       "extra_save_fields": [
         "KnownSpecials"
       ]
@@ -31931,6 +32069,25 @@
       "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
       "account_id": "DECAL_CREBEETLE",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "BASE_HULK_05",
+      "name": "Communications Scanner",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "BASE_HULK_05"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "BASE_HULK_05",
       "extra_save_fields": [
         "KnownSpecials"
       ]
@@ -32083,6 +32240,25 @@
       "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
       "account_id": "BASE_DUST11",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "BASE_HULK_03",
+      "name": "Data Matrix",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "BASE_HULK_03"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "BASE_HULK_03",
       "extra_save_fields": [
         "KnownSpecials"
       ]
@@ -32472,6 +32648,25 @@
       ]
     },
     {
+      "id": "DECAL_WASTE_EXP",
+      "name": "Explosive Waste Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_WASTE_EXP"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_WASTE_EXP",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
       "id": "DECAL_EXTINCT",
       "name": "Extinction Decal",
       "kind": "Product",
@@ -32564,6 +32759,25 @@
       "account_id": "EXPD_FIREWORK04"
     },
     {
+      "id": "BASE_SLIMEP_01",
+      "name": "Flesh Polyp",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "BASE_SLIMEP_01"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "BASE_SLIMEP_01",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
       "id": "BASE_FLYINGFERN",
       "name": "Floating Tassel Lily",
       "kind": "Product",
@@ -32654,6 +32868,25 @@
       "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
       "account_id": "S_POSTER19",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "DECAL_FRONTIERS",
+      "name": "Frontiers Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_FRONTIERS"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_FRONTIERS",
       "extra_save_fields": [
         "KnownSpecials"
       ]
@@ -33046,6 +33279,25 @@
       ]
     },
     {
+      "id": "BASE_SLIMEP_02",
+      "name": "Honeycomb Sinew",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "BASE_SLIMEP_02"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "BASE_SLIMEP_02",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
       "id": "DECAL_HORROR",
       "name": "Horrific Decal",
       "kind": "Product",
@@ -33255,6 +33507,25 @@
       ]
     },
     {
+      "id": "BASE_HULK_02",
+      "name": "Incinerator",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "BASE_HULK_02"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "BASE_HULK_02",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
       "id": "BLD_CRANE",
       "name": "Industrial Crane",
       "kind": "Product",
@@ -33269,6 +33540,25 @@
       "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
       "account_id": "BLD_CRANE",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "BASE_SLIMEP_05",
+      "name": "Infection Puffs",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "BASE_SLIMEP_05"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "BASE_SLIMEP_05",
       "extra_save_fields": [
         "KnownSpecials"
       ]
@@ -33324,6 +33614,25 @@
       "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
       "account_id": "BASE_WPLANT8",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "DECAL_LAUNCH",
+      "name": "Launch Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_LAUNCH"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_LAUNCH",
       "extra_save_fields": [
         "KnownSpecials"
       ]
@@ -33538,6 +33847,25 @@
       ]
     },
     {
+      "id": "BASE_SLIMEP_06",
+      "name": "Meat Tumour",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "BASE_SLIMEP_06"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "BASE_SLIMEP_06",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
       "id": "S_POSTER16",
       "name": "Milk? Poster",
       "kind": "Product",
@@ -33595,6 +33923,25 @@
       ]
     },
     {
+      "id": "BASE_HULK_06",
+      "name": "Multi-Channel Dish",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "BASE_HULK_06"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "BASE_HULK_06",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
       "id": "SPEC_DECAL04",
       "name": "Nada Decal",
       "kind": "Product",
@@ -33628,6 +33975,25 @@
       "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
       "account_id": "BASE_RADPLANT04",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "DECAL_NEXT",
+      "name": "Next Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_NEXT"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_NEXT",
       "extra_save_fields": [
         "KnownSpecials"
       ]
@@ -33818,6 +34184,25 @@
       "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
       "account_id": "S_POSTER21",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "DECAL_ORIGINS",
+      "name": "Origins Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_ORIGINS"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_ORIGINS",
       "extra_save_fields": [
         "KnownSpecials"
       ]
@@ -34051,6 +34436,25 @@
       ]
     },
     {
+      "id": "BASE_HULK_01",
+      "name": "Polyhedral Power Cell",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "BASE_HULK_01"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "BASE_HULK_01",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
       "id": "BASE_DUST06",
       "name": "Porcelain Flower",
       "kind": "Product",
@@ -34065,6 +34469,25 @@
       "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
       "account_id": "BASE_DUST06",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "DECAL_SWA_CORE",
+      "name": "Prismatic Core Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_SWA_CORE"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_SWA_CORE",
       "extra_save_fields": [
         "KnownSpecials"
       ]
@@ -34138,6 +34561,25 @@
       "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
       "account_id": "DECAL_QIT",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "DECAL_WASTE_RAD",
+      "name": "Radioactive Waste Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_WASTE_RAD"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_WASTE_RAD",
       "extra_save_fields": [
         "KnownSpecials"
       ]
@@ -34940,6 +35382,25 @@
       ]
     },
     {
+      "id": "DECAL_SWA_SOUL",
+      "name": "Soul Fragments Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_SWA_SOUL"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_SWA_SOUL",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
       "id": "DECAL_NEXUSM",
       "name": "Space Anomaly Decal",
       "kind": "Product",
@@ -35035,6 +35496,25 @@
       ]
     },
     {
+      "id": "BASE_SLIMEP_04",
+      "name": "Star Pathogen",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "BASE_SLIMEP_04"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "BASE_SLIMEP_04",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
       "id": "BASE_WPLANT5",
       "name": "Strip Coral",
       "kind": "Product",
@@ -35087,6 +35567,25 @@
       "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
       "account_id": "BASE_DUSTPLANT3",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "DECAL_SWA_DRONE",
+      "name": "Swarmer Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_SWA_DRONE"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_SWA_DRONE",
       "extra_save_fields": [
         "KnownSpecials"
       ]
@@ -35385,6 +35884,25 @@
       ]
     },
     {
+      "id": "DECAL_WASTE_TOX",
+      "name": "Toxic Waste Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_WASTE_TOX"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_WASTE_TOX",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
       "id": "SPEC_FIREWORK04",
       "name": "Triple Burst Firework",
       "kind": "Product",
@@ -35415,6 +35933,25 @@
       "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
       "account_id": "BASE_JUNGLE02",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "DECAL_UDDER",
+      "name": "Udder Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_UDDER"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_UDDER",
       "extra_save_fields": [
         "KnownSpecials"
       ]
@@ -35534,6 +36071,25 @@
       ]
     },
     {
+      "id": "DECAL_FLAMEBUG",
+      "name": "Vanguard Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_FLAMEBUG"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_FLAMEBUG",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
       "id": "BASE_HOUDINI3",
       "name": "Vigilant Taro",
       "kind": "Product",
@@ -35591,6 +36147,25 @@
       ]
     },
     {
+      "id": "DECAL_VOYAGERS",
+      "name": "Voyagers Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_VOYAGERS"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_VOYAGERS",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
       "id": "DECAL_SKULL",
       "name": "Warning Decal",
       "kind": "Product",
@@ -35624,6 +36199,44 @@
       "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
       "account_id": "BASE_TOXPLANT02",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "DECAL_POOP",
+      "name": "Well-Fed Creatures Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_POOP"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_POOP",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "BASE_SLIMEP_03",
+      "name": "Wet Nodule",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "BASE_SLIMEP_03"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "BASE_SLIMEP_03",
       "extra_save_fields": [
         "KnownSpecials"
       ]
@@ -35678,6 +36291,25 @@
       "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
       "account_field": "UnlockedSpecials",
       "account_id": "BASE_SWAMP2",
+      "extra_save_fields": [
+        "KnownSpecials"
+      ]
+    },
+    {
+      "id": "DECAL_WORLDS",
+      "name": "Worlds Decal",
+      "kind": "Product",
+      "category": "Quicksilver / Base Parts",
+      "object_ids": [
+        "DECAL_WORLDS"
+      ],
+      "unlock_field": "KnownProducts",
+      "tags": [
+        "Quicksilver"
+      ],
+      "scope_note": "Learn the blueprint and unlock its Quicksilver item for this account.",
+      "account_field": "UnlockedSpecials",
+      "account_id": "DECAL_WORLDS",
       "extra_save_fields": [
         "KnownSpecials"
       ]
@@ -42064,6 +42696,16 @@
       "scope_note": "Learn this installable technology in the selected save context."
     },
     {
+      "id": "VEHICLE_GRIP1",
+      "name": "Drift Suspension",
+      "kind": "Technology",
+      "category": "Technology / Exocraft",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
       "id": "VEHICLE_BOOST",
       "name": "Exocraft Boosters",
       "kind": "Technology",
@@ -42096,6 +42738,26 @@
     {
       "id": "VEHICLE_ENGINE",
       "name": "Fusion Engine",
+      "kind": "Technology",
+      "category": "Technology / Exocraft",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
+      "id": "VEHICLE_GRIP2",
+      "name": "Grip Boost Suspension",
+      "kind": "Technology",
+      "category": "Technology / Exocraft",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
+      "id": "VEHICLE_GRIP3",
+      "name": "Hi-Slide Suspension",
       "kind": "Technology",
       "category": "Technology / Exocraft",
       "object_ids": [],
@@ -42844,6 +43506,46 @@
       "scope_note": "Learn this installable technology in the selected save context."
     },
     {
+      "id": "MECH_ARMY_HEAD",
+      "name": "Liquidator Body",
+      "kind": "Technology",
+      "category": "Technology / Minotaur",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
+      "id": "MECH_ARMY_L_ARM",
+      "name": "Liquidator Left Arm",
+      "kind": "Technology",
+      "category": "Technology / Minotaur",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
+      "id": "MECH_ARMY_LEGS",
+      "name": "Liquidator Legs",
+      "kind": "Technology",
+      "category": "Technology / Minotaur",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
+      "id": "MECH_ARMY_R_ARM",
+      "name": "Liquidator Right Arm",
+      "kind": "Technology",
+      "category": "Technology / Minotaur",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
       "id": "MECH_PILOT",
       "name": "Minotaur AI Pilot",
       "kind": "Technology",
@@ -43454,6 +44156,16 @@
       "scope_note": "Learn this installable technology in the selected save context."
     },
     {
+      "id": "T_BOBBLE_NULL",
+      "name": "-null- Figurine",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
       "id": "UT_SHIPSHIELD",
       "name": "Ablative Armour",
       "kind": "Technology",
@@ -43474,8 +44186,48 @@
       "scope_note": "Learn this installable technology in the selected save context."
     },
     {
+      "id": "T_SHIP_ATLAS",
+      "name": "Aeron Starship Trail",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
+      "id": "T_BOBBLE_APOLLO",
+      "name": "Apollo Figurine",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
       "id": "WATER_LANDER",
       "name": "Aqua-Jets",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
+      "id": "T_BOBBLE_ART",
+      "name": "Artemis Figurine",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
+      "id": "T_BOBBLE_ASTRO",
+      "name": "Astronaut Figurine",
       "kind": "Technology",
       "category": "Technology / Starship",
       "object_ids": [],
@@ -43494,6 +44246,16 @@
       "scope_note": "Learn this installable technology in the selected save context."
     },
     {
+      "id": "T_BOBBLE_ATLAS",
+      "name": "Atlas Figurine",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
       "id": "HDRIVEBOOST1",
       "name": "Cadmium Drive",
       "kind": "Technology",
@@ -43504,8 +44266,28 @@
       "scope_note": "Learn this installable technology in the selected save context."
     },
     {
+      "id": "T_SHIP_RED",
+      "name": "Cadmium Starship Trail",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
       "id": "CARGOSHIELD",
       "name": "Cargo Scan Deflector",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
+      "id": "T_SHIP_RAINBOW",
+      "name": "Chromatic Starship Trail",
       "kind": "Technology",
       "category": "Technology / Starship",
       "object_ids": [],
@@ -43594,6 +44376,16 @@
       "scope_note": "Learn this installable technology in the selected save context."
     },
     {
+      "id": "T_SHIP_GREEN",
+      "name": "Emeril Starship Trail",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
       "id": "UT_SHIPDRIFT",
       "name": "Flight Assist Override",
       "kind": "Technology",
@@ -43626,6 +44418,16 @@
     {
       "id": "HYPERDRIVE_SPEC",
       "name": "Frameshift Catapult",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
+      "id": "T_SHIP_GOLD",
+      "name": "Golden Starship Trail",
       "kind": "Technology",
       "category": "Technology / Starship",
       "object_ids": [],
@@ -43704,6 +44506,16 @@
       "scope_note": "Learn this installable technology in the selected save context."
     },
     {
+      "id": "T_BOBBLE_NADA",
+      "name": "Nada Figurine",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
       "id": "UT_SHIPGUN",
       "name": "Nonlinear Optics",
       "kind": "Technology",
@@ -43736,6 +44548,26 @@
     {
       "id": "PHOTONIX_CORE",
       "name": "Photonix Core",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
+      "id": "T_SHIP_PLASMA",
+      "name": "Plasma Starship Trail",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
+      "id": "T_BOBBLE_POLO",
+      "name": "Polo Figurine",
       "kind": "Technology",
       "category": "Technology / Starship",
       "object_ids": [],
@@ -43794,8 +44626,28 @@
       "scope_note": "Learn this installable technology in the selected save context."
     },
     {
+      "id": "T_SHIP_PIRATE",
+      "name": "Sputtering Starship Trail",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
       "id": "DUMMY_SCAN",
       "name": "Starship Scanner",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
+      "id": "T_SHIP_DARK",
+      "name": "Stealth Starship Trail",
       "kind": "Technology",
       "category": "Technology / Starship",
       "object_ids": [],
@@ -43816,6 +44668,26 @@
     {
       "id": "SHIP_TELEPORT",
       "name": "Teleport Receiver",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
+      "id": "T_SHIP_ROGUE",
+      "name": "Temporal Starship Trail",
+      "kind": "Technology",
+      "category": "Technology / Starship",
+      "object_ids": [],
+      "unlock_field": "KnownTech",
+      "tags": [],
+      "scope_note": "Learn this installable technology in the selected save context."
+    },
+    {
+      "id": "T_BOBBLE_OCTO",
+      "name": "Tentacled Figurine",
       "kind": "Technology",
       "category": "Technology / Starship",
       "object_ids": [],
@@ -54984,27 +55856,52 @@
     }
   ],
   "provenance": {
-    "game_build": "26305319",
+    "game_build": "27085133",
     "files": [
+      {
+        "path": "language/nms_loc10_english.mbin",
+        "archive": "NMSARC.MetadataEtc.pak",
+        "sha256": "9fdcf554dd84ea8f73b572fbc17aa1b55fe13197c9f942d3865020e00e9cd6c4"
+      },
       {
         "path": "language/nms_loc1_english.mbin",
         "archive": "NMSARC.MetadataEtc.pak",
-        "sha256": "79c3653a12b9444f1d865e18e12306a30e1d450ce7199770012d3486ade969d2"
-      },
-      {
-        "path": "language/nms_update3_english.mbin",
-        "archive": "NMSARC.MetadataEtc.pak",
-        "sha256": "b7e53228395ea67b226057fbab873c4d063cda6f8d3ac44e4dd568a401eec0f4"
+        "sha256": "f64bca1bc592c20b5c9e31bc44e32b406958201254bdc216cbff0da310430716"
       },
       {
         "path": "language/nms_loc4_english.mbin",
         "archive": "NMSARC.MetadataEtc.pak",
-        "sha256": "6f72fdd519baa9869e25690540d646c2c2a048e91c8f5c68404d1965855cc3f4"
+        "sha256": "541197602708f9f8b65111826fc2314d5fcfe9f1e896b1159a74cd35e78a0abc"
       },
       {
         "path": "language/nms_loc5_english.mbin",
         "archive": "NMSARC.MetadataEtc.pak",
-        "sha256": "3322bcff70ea330ab6ceacd720b54ee10dc669c56bc6e74a876ac8b33349a37e"
+        "sha256": "98464bfabe1046092f1635ddb7c2fa0813705e1de75dafeb2bc4f5fb1147640e"
+      },
+      {
+        "path": "language/nms_loc6_english.mbin",
+        "archive": "NMSARC.MetadataEtc.pak",
+        "sha256": "fca63e9b772763efec4c67583cce4288c00d19cdb4b3f8406256f70b3b37c8e5"
+      },
+      {
+        "path": "language/nms_loc7_english.mbin",
+        "archive": "NMSARC.MetadataEtc.pak",
+        "sha256": "bba77a1b6531d46fdd187cf7260c52a0c4208604e19f10078afdc579c5b98c00"
+      },
+      {
+        "path": "language/nms_loc8_english.mbin",
+        "archive": "NMSARC.MetadataEtc.pak",
+        "sha256": "9bd1188fa6ec09f20228c67524ce3e9375bc024e9225a8fd049aaa75a49f111b"
+      },
+      {
+        "path": "language/nms_loc9_english.mbin",
+        "archive": "NMSARC.MetadataEtc.pak",
+        "sha256": "130247c9a718368cb80eaf4a40a7c76552898b7c67574fb69e9b585e61f9b5b3"
+      },
+      {
+        "path": "language/nms_update3_english.mbin",
+        "archive": "NMSARC.MetadataEtc.pak",
+        "sha256": "04e0d29bb69f9999afdc968c50ffcd3be0f0f20acb1c25e97ddd774b5f300e1c"
       },
       {
         "path": "metadata/entitlements/gcentitlementrewardtable.mbin",
@@ -55017,74 +55914,24 @@
         "sha256": "1d4164e6dc7178492ed4d5179cdfb7c62fc3e78980c5905e20844c7d0079507b"
       },
       {
-        "path": "language/nms_loc10_english.mbin",
-        "archive": "NMSARC.MetadataEtc.pak",
-        "sha256": "ce5aa6b1e6ad8967744eb967b8c7263c38e5947ee53955155379a73cc873d14d"
-      },
-      {
-        "path": "language/nms_loc6_english.mbin",
-        "archive": "NMSARC.MetadataEtc.pak",
-        "sha256": "4411485259fb3fad5fe0454898cc07241a4b25492baaa5bb09b3aff88ac251fe"
-      },
-      {
-        "path": "language/nms_loc7_english.mbin",
-        "archive": "NMSARC.MetadataEtc.pak",
-        "sha256": "0f562b94987009939e6cb00d5c9052a4c3a68c5315ef50279b3afc71d03f2c5d"
-      },
-      {
-        "path": "language/nms_loc8_english.mbin",
-        "archive": "NMSARC.MetadataEtc.pak",
-        "sha256": "44380c717a14413e297a7d9c9585d4f9be54f9829bfb07992347e1b14f67c5cc"
-      },
-      {
-        "path": "language/nms_loc9_english.mbin",
-        "archive": "NMSARC.MetadataEtc.pak",
-        "sha256": "2558f0b1572922e3cabb9d696b34b0c1e2580c39bd27e77d929d41092004346f"
-      },
-      {
         "path": "metadata/entitlements/gcentitlementrewardtablexbox.mbin",
         "archive": "NMSARC.MetadataEtc.pak",
         "sha256": "cd74d3a4bc2f496a0deba9b14f93bdef33967b7ea1731eeb9e31ac5574203b52"
       },
       {
-        "path": "metadata/reality/tables/expeditionrewardtable.mbin",
-        "archive": "NMSARC.Precache.pak",
-        "sha256": "22ccf97062f4af46df6098e61a2cb4d1577a8ee46b34390e1091fa197a1fd450"
-      },
-      {
-        "path": "metadata/reality/tables/nms_reality_gcproducttable.mbin",
-        "archive": "NMSARC.Precache.pak",
-        "sha256": "349de3f7dfb95ebd998a69bfd91cb5eb6d454f723802d119f71bd0f4d12fda04"
-      },
-      {
-        "path": "metadata/reality/tables/nms_reality_gctechnologytable.mbin",
-        "archive": "NMSARC.Precache.pak",
-        "sha256": "b8f35e5eec6bef07700e106d93359ae9a01e6ff10ef991fdc334c4ad64bacf8b"
-      },
-      {
-        "path": "metadata/reality/tables/unlockableitemtrees.mbin",
-        "archive": "NMSARC.Precache.pak",
-        "sha256": "9f381809af7ed42f29fadf7b8025ef1e607266c3e1f4e606e8a0da2ed4c21546"
+        "path": "metadata/gamestate/playerdata/playertitledata.mbin",
+        "archive": "NMSARC.MetadataEtc.pak",
+        "sha256": "4a0a28c3cb2aeaca1a28c980adbf7ca408e6ac42762bbc3a7d650dc98f09abdc"
       },
       {
         "path": "metadata/reality/tables/basebuildingobjectstable.mbin",
         "archive": "NMSARC.Precache.pak",
-        "sha256": "c0165b6fd1dad5579e92c669b90c743ba445f68c4a0008f86976fe2db5f6660e"
+        "sha256": "ed8e7175af3b0b25368baa802e3a30cc19127a32d5e04bee1445ad995650a820"
       },
       {
-        "path": "metadata/reality/tables/unlockableplatformrewards.mbin",
+        "path": "metadata/reality/tables/expeditionrewardtable.mbin",
         "archive": "NMSARC.Precache.pak",
-        "sha256": "7f0a1f2f8dd2fda10b6d2cabb9d5de4e6375e14553210518d51e7fe608529bf3"
-      },
-      {
-        "path": "metadata/reality/tables/unlockableseasonrewards.mbin",
-        "archive": "NMSARC.Precache.pak",
-        "sha256": "df82578f9ec1b479e61b05be3b6e81e50bf1c5fcf1dd08a7c131d1d96dac843a"
-      },
-      {
-        "path": "metadata/reality/tables/unlockabletwitchrewards.mbin",
-        "archive": "NMSARC.Precache.pak",
-        "sha256": "4c5957c0e67c730f011ad2794d52be80bc916498b36137a3d8b8727061a6b617"
+        "sha256": "22ccf97062f4af46df6098e61a2cb4d1577a8ee46b34390e1091fa197a1fd450"
       },
       {
         "path": "metadata/reality/tables/nms_basepartproducts.mbin",
@@ -55097,29 +55944,56 @@
         "sha256": "167f7852872e9874dfabb50a6dcdc9a35347a960f85a7b1c90e0e3601f710b95"
       },
       {
-        "path": "metadata/gamestate/playerdata/playertitledata.mbin",
-        "archive": "NMSARC.MetadataEtc.pak",
-        "sha256": "4a0a28c3cb2aeaca1a28c980adbf7ca408e6ac42762bbc3a7d650dc98f09abdc"
+        "path": "metadata/reality/tables/nms_reality_gcproducttable.mbin",
+        "archive": "NMSARC.Precache.pak",
+        "sha256": "0c380f2758bb8ba1448fea65739ad57b216cec811d49bb2cd4aa0552429c29f8"
+      },
+      {
+        "path": "metadata/reality/tables/nms_reality_gctechnologytable.mbin",
+        "archive": "NMSARC.Precache.pak",
+        "sha256": "b8f35e5eec6bef07700e106d93359ae9a01e6ff10ef991fdc334c4ad64bacf8b"
+      },
+      {
+        "path": "metadata/reality/tables/rewardtable.mbin",
+        "archive": "NMSARC.Precache.pak",
+        "sha256": "06f5b1faf93f4f96bbcc384f8012aee44775d68dc5752d286a4e40faa0dc8750"
+      },
+      {
+        "path": "metadata/reality/tables/unlockableitemtrees.mbin",
+        "archive": "NMSARC.Precache.pak",
+        "sha256": "9f381809af7ed42f29fadf7b8025ef1e607266c3e1f4e606e8a0da2ed4c21546"
+      },
+      {
+        "path": "metadata/reality/tables/unlockableplatformrewards.mbin",
+        "archive": "NMSARC.Precache.pak",
+        "sha256": "7f0a1f2f8dd2fda10b6d2cabb9d5de4e6375e14553210518d51e7fe608529bf3"
+      },
+      {
+        "path": "metadata/reality/tables/unlockableseasonrewards.mbin",
+        "archive": "NMSARC.Precache.pak",
+        "sha256": "a90050a27e68e254c0fd246942930076d31026800b615cf814d060e7ed766882"
+      },
+      {
+        "path": "metadata/reality/tables/unlockabletwitchrewards.mbin",
+        "archive": "NMSARC.Precache.pak",
+        "sha256": "4c5957c0e67c730f011ad2794d52be80bc916498b36137a3d8b8727061a6b617"
       }
     ],
-    "decode_errors": [],
-    "decoding_notes": {
-      "basebuildingobjectstable": "MXML reused from build26271400 only after verifying identical MBIN bytes; SHA256 recorded above."
-    }
+    "decode_errors": []
   },
   "coverage": {
-    "native_object_count": 2340,
-    "covered_object_count": 2340,
-    "native_season_rewards": 293,
-    "covered_season_rewards": 293,
+    "native_object_count": 2372,
+    "covered_object_count": 2372,
+    "native_season_rewards": 295,
+    "covered_season_rewards": 295,
     "native_twitch_rewards": 435,
     "covered_twitch_rewards": 435,
     "native_platform_rewards": 3,
     "covered_platform_rewards": 3,
     "native_titles": 346,
     "covered_titles": 346,
-    "item_count": 4194,
-    "learnable_count": 3357
+    "item_count": 4251,
+    "learnable_count": 3414
   },
   "limitations": [
     "Inventory-only Corvette parts and internal objects cannot be acquired by learning a blueprint.",

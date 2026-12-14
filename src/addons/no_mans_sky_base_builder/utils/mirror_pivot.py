@@ -11,13 +11,13 @@ from pathlib import Path
 from mathutils import Matrix, Vector
 
 _PATH = Path(__file__).resolve().parents[1] / 'resources/mirror_display_pivots.json'
-_PIVOTS = {key: Vector(value) for key, value in json.loads(_PATH.read_text())['pivots'].items()}
+_PIVOTS = {key: tuple(value) for key, value in json.loads(_PATH.read_text())['pivots'].items()}
 MESH_TAG = 'bbe_display_pivot_mesh_v1'
 OBJECT_TAG = 'bbe_display_pivot_object_v1'
 
 
 def pivot(object_id):
-    return _PIVOTS.get(str(object_id or '').lstrip('^'), Vector((0.0, 0.0, 0.0)))
+    return Vector(_PIVOTS.get(str(object_id or '').lstrip('^'), (0.0, 0.0, 0.0)))
 
 
 def has_pivot(object_id):

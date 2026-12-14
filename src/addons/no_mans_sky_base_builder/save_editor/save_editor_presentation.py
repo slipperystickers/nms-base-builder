@@ -439,11 +439,9 @@ def draw_save_manager(layout, context, heading=False, *, sidebar_width=None):
         advanced = layout.column(align=True)
         advanced.label(text='Advanced save tools', **icons.ui_icon('WARNING_LARGE'))
         advanced.operator_context = 'INVOKE_DEFAULT'
-        ship = advanced.column(align=True)
-        ship.enabled = save_data.nms_base_type == BaseType.CORVETTE
-        ship.operator('bbe.ship_management', text='Ship Management (Beta)',
-                      **icons.ui_icon('OUTLINER_OB_LIGHTPROBE'))
-        advanced.operator('bbe.buildable_unlocks', text='Account Item Unlock and Currency Modify',
+        advanced.operator('bbe.equipment_management', text='Equipment/Ship Manager',
+                          **icons.ui_icon('OUTLINER_OB_LIGHTPROBE'))
+        advanced.operator('bbe.buildable_unlocks', text='Progression & Rewards',
                           **icons.ui_icon('UNLOCKED'))
         advanced.operator('bbe.raw_save_json', text='Raw Save JSON Viewer / Editor',
                           **icons.ui_icon('TEXT'))

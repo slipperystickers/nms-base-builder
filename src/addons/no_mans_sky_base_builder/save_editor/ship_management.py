@@ -1,5 +1,5 @@
 """Ship Management: isolated save draft and a draggable inventory grid."""
-from .. import i18n
+from .. import i18n, menu_surface as surface
 from ..furby_errors import report_error
 import copy
 import json
@@ -13,29 +13,15 @@ import blf
 import gpu
 from bpy.app.handlers import persistent
 from gpu_extras.batch import batch_for_shader
-from . import ship_core as core, ship_files, ship_repair
+from . import manager_names, ship_core as core, ship_files, ship_repair
 from .save_editor_utils import BaseType
 
 SESSION = None
-ATLAS = None
 HANDLER = None
 FRAME = None
 MANAGER_WINDOW = None
 SOURCE_WINDOW = None
 ACTIVE_UI = None
-
-
-def restore_source_window(session):
-    """Put the building scene back if an older temporary window changed it."""
-    if not session or SOURCE_WINDOW is None:
-        return
-    try:
-        source = session.get('source_scene')
-        if source and any(w == SOURCE_WINDOW for w in bpy.context.window_manager.windows):
-            if SOURCE_WINDOW.scene != source:
-                SOURCE_WINDOW.scene = source
-    except ReferenceError:
-        pass
 
 
 def repair_orphaned_preview_windows():
@@ -56,6 +42,11 @@ def repair_orphaned_preview_windows():
 
 
 @persistent
+def release_before_load(_):
+    close_manager_view()
+
+
+@persistent
 def repair_after_load(_):
     bpy.app.timers.register(repair_orphaned_preview_windows, first_interval=.1)
 
@@ -71,15 +62,28 @@ def current_inventory():
     return core.inventory(s['root'],s['context'],s['index'],s['container'])
 
 
+def rename_ship(s, text):
+    return core.rename_ship(s['root'], s['context'], s['index'], text)
+
+
 def store_inventory(inv):
     s=state();core.set_inventory(s['root'],s['context'],s['index'],s['container'],inv);s['dirty']=True
     refresh_status(s)
 
 
 def refresh_status(s):
-    s['link_issues'] = core.inspect_links(s['root'])
-    s['slot_issues'] = {ctx: ship_repair.inspect_slots(s['root'], ctx)[0]
-                        for ctx in core.contexts(s['root'])}
+    s.pop('corvette_art', None)
+    root = s['root']
+    s['link_issues'], s['slot_issues'], s['fleet_errors'] = {}, {}, {}
+    for ctx in core.contexts(root):
+        try:
+            core.ships(root, ctx)
+        except ValueError as exc:
+            # The suit and multi-tool inventories can still be used in this context.
+            s['fleet_errors'][ctx] = str(exc)
+            continue
+        s['link_issues'][ctx] = core.link_issues(root, ctx)
+        s['slot_issues'][ctx] = ship_repair.inspect_slots(root, ctx)[0]
 
 
 def pending_repair(s):
@@ -187,48 +191,154 @@ class BBE_OT_ship_class(Dialog,bpy.types.Operator):
         finish_dialog();return {'FINISHED'}
 
 
-class BBE_PG_ship_stat(bpy.types.PropertyGroup):
-    stat_id:bpy.props.StringProperty()
-    value:bpy.props.FloatProperty(precision=4)
+# English ship-inventory labels from NMS_LOC1_USENGLISH.
+STAT_NAMES = {
+    'SHIP_DAMAGE': 'Damage Potential',
+    'SHIP_SHIELD': 'Shield Strength',
+    'SHIP_HYPERDRIVE': 'Hyperdrive Range',
+    'SHIP_AGILE': 'Maneuverability',
+}
 
 
-class BBE_OT_ship_stats(Dialog,bpy.types.Operator):
-    bl_idname='bbe.ship_stats';bl_label='Edit Ship Stats'
-    bl_description='Edit saved base ship stats in this draft; the game calculates final technology bonuses'
-    values:bpy.props.CollectionProperty(type=BBE_PG_ship_stat)
-    def invoke(self,context,event):
-        s=state();ship=core.ships(s['root'],s['context'])[s['index']]
-        if not core.occupied(ship):return self.fail(ValueError('Select an owned ship'))
-        self.values.clear()
-        stats=core.get(core.get(ship,'Inventory',{}),'BaseStatValues',[])
-        if not stats:return self.fail(ValueError('This ship has no saved base stats'))
-        for stat in stats:
-            row=self.values.add()
-            row.stat_id=str(core.get(stat,'BaseStatID',''))
-            row.value=float(core.get(stat,'Value',0))
-        s['busy']=True
-        return context.window_manager.invoke_props_dialog(self,width=460,confirm_text='Apply to Draft')
-    def draw(self,context):
-        for row in self.values:
-            name=row.stat_id.lstrip('^').replace('SHIP_','').replace('_',' ').title()
-            i18n.localized_layout(self.layout).prop(row,'value',text=name)
-        i18n.localized_layout(self.layout).label(text='These are saved base rolls; technology bonuses are calculated in game.')
-    def execute(self,context):
+def ship_stats(ship):
+    return core.get(core.get(ship, 'Inventory', {}), 'BaseStatValues', [])
+
+
+def stat_label(stat):
+    stat_id = str(core.get(stat, 'BaseStatID', '')).lstrip('^')
+    return STAT_NAMES.get(stat_id, stat_id.removeprefix('SHIP_').replace('_', ' ').title())
+
+
+def focus_stat(s, row):
+    ship = core.ships(s['root'], s['context'])[s['index']]
+    stats = ship_stats(ship)
+    if not core.occupied(ship) or not 0 <= row < len(stats):
+        raise ValueError('Select a ship with saved base stats.')
+    stat = stats[row]
+    value = core.get(stat, 'Value')
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError('This stat has no readable numeric value.')
+    # Display the full original value on focus so a click and Enter is lossless.
+    value_text = str(value)
+    s['stat_edit'] = dict(row=row, stat=stat, text=value_text, anchor=0, caret=len(value_text))
+    s['error'] = ''
+
+
+def commit_stat(s):
+    edit = s['stat_edit']
+    ship = core.ships(s['root'], s['context'])[s['index']]
+    stats = ship_stats(ship)
+    if edit['row'] >= len(stats) or stats[edit['row']] is not edit['stat']:
+        s.pop('stat_edit')
+        s['error'] = 'The selected ship changed. Select the stat again.'
+        return False
+    try:
+        value = float(edit['text'].strip())
+        if not math.isfinite(value) or abs(value) > 3.4028234663852886e38:
+            raise ValueError
+    except (ValueError, OverflowError):
+        s['error'] = 'Enter a finite ship stat within the game’s numeric range, or press Esc to cancel.'
+        edit['invalid'] = True
+        return False
+    stat = edit['stat']
+    if value != core.get(stat, 'Value'):
+        core.put(stat, 'Value', value)
+        s['dirty'] = True
+    s.pop('stat_edit')
+    s['error'] = ''
+    return True
+
+
+def stat_edit_event(s, context, event, region):
+    """Return True for consumed events; valid outside clicks continue to their target."""
+    if event.value != 'PRESS':
+        return True
+    edit = s['stat_edit']
+    if event.type == 'LEFTMOUSE' and 'bounds' in edit:
+        x, y, w, h, scale = edit['bounds']
+        mx, my = event.mouse_x - region.x, event.mouse_y - region.y
+        if x <= mx <= x+w and y <= my <= y+h:
+            first, visible, left = edit['visible']
+            blf.size(0, 13*scale)
+            caret = first + min(range(len(visible)+1),
+                                key=lambda i: abs(left + blf.dimensions(0, visible[:i])[0] - mx))
+            edit['caret'] = caret
+            if not event.shift:
+                edit['anchor'] = caret
+            return True
+    if event.type in {'ESC', 'RIGHTMOUSE'}:
+        s.pop('stat_edit')
+        s['error'] = ''
+    elif event.type in {'RET', 'NUMPAD_ENTER', 'TAB', 'LEFTMOUSE'}:
+        if commit_stat(s):
+            if event.type == 'LEFTMOUSE':
+                return False
+            if event.type == 'TAB':
+                ship = core.ships(s['root'], s['context'])[s['index']]
+                focus_stat(s, (edit['row'] + (-1 if event.shift else 1)) % len(ship_stats(ship)))
+    else:
+        from .. import string_field
+        old, anchor, caret = edit['text'], edit['anchor'], edit['caret']
+        string_field.handle_key(edit, context, event)
+        if len(edit['text']) > 64:
+            edit.update(text=old, anchor=anchor, caret=caret)
+            s['error'] = 'Enter a numeric value of up to 64 characters.'
+            return True
+        if edit['text'] != old:
+            edit.pop('invalid', None)
+            s['error'] = ''
+    return True
+
+
+def draw_stat_fields(self, ship, x, top, width):
+    from .. import menu_surface as ui
+    edit = SESSION.get('stat_edit')
+    for index, stat in enumerate(ship_stats(ship)):
+        y = top - 26
+        value = core.get(stat, 'Value')
+        active = edit is not None and edit['row'] == index
+        field_width = max(54, min(123, width * .41))
+        field_x = x + width - field_width
+        text(x, y + 10, stat_label(stat), 12, ui.TEXT, field_x - x - 4)
+        outline = (1., .44, .30, 1.) if active and edit.get('invalid') else ui.ACCENT if active else ui.EDGE
+        rounded_rect(field_x, y, field_width, 26, outline, 5)
+        rounded_rect(field_x + 1, y + 1, field_width - 2, 24, ui.SURFACE, 4)
+        if active:
+            from .. import string_field
+            scale = FRAME['scale']
+            bounds = field_x*scale, y*scale, field_width*scale, 26*scale
+            first, visible, left, anchor, caret = string_field.text_geometry(edit, scale, bounds[0], bounds[2])
+            ox, oy = FRAME['origin']
+            edit['visible'] = first, visible, ox + left
+            edit['bounds'] = (ox + bounds[0], oy + bounds[1], bounds[2], bounds[3], scale)
+            lo, hi = sorted((anchor/scale, caret/scale))
+            if hi > lo:
+                rounded_rect(lo, y+5, hi-lo, 21, ui.HOVER, 2)
+            text(left/scale, y+10, visible, 13, ui.TEXT)
+            rect(caret/scale, y+6, 1.3, 19, ui.ACCENT)
+        else:
+            label = f'{value:.4f}' if type(value) in (int, float) else '—'
+            text(field_x + 7, y + 10, label, 12, ui.TEXT, field_width - 13)
+        self._buttons.append((x, y, width, 26, ('stat_field', index)))
+        top -= 29
+    return top
+
+
+class BBE_OT_ship_stats(bpy.types.Operator):
+    bl_idname = 'bbe.ship_stats'
+    bl_label = 'Edit Ship Stats'
+    bl_description = 'Edit base stats directly in the Ship Manager'
+    @classmethod
+    def poll(cls, context):
+        return SESSION is not None and ACTIVE_UI is not None and not SESSION.get('busy')
+    def execute(self, context):
         try:
-            s=state();draft=copy.deepcopy(s['root'])
-            ship=core.ships(draft,s['context'])[s['index']]
-            stats=core.get(core.get(ship,'Inventory',{}),'BaseStatValues',[])
-            if len(stats)!=len(self.values):raise ValueError('Ship stats changed while editing')
-            changed=False
-            for stat,row in zip(stats,self.values):
-                if str(core.get(stat,'BaseStatID',''))!=row.stat_id:raise ValueError('Ship stat order changed while editing')
-                value=float(row.value)
-                if not math.isfinite(value):raise ValueError('Ship stats must be finite numbers')
-                if value!=float(core.get(stat,'Value',0)):
-                    core.put(stat,'Value',value);changed=True
-            if changed:s['root']=draft;s['dirty']=True
-        except Exception as exc:return self.fail(exc)
-        finish_dialog();return {'FINISHED'}
+            focus_stat(state(), 0)
+        except ValueError as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        redraw()
+        return {'FINISHED'}
 
 
 class BBE_OT_ship_add(Dialog,bpy.types.Operator):
@@ -283,7 +393,7 @@ class BBE_OT_ship_item(Dialog,bpy.types.Operator):
     def draw(self,context):
         from . import ship_inventory as catalog
         item=at(current_inventory(),state()['selected']);l=i18n.localized_layout(self.layout)
-        l.label(text=catalog.info(item).get('name') or item['Id']);l.label(text=item['Id'])
+        l.label(text=catalog.display_name(item));l.label(text=item['Id'])
         if self.action=='REMOVE':l.label(text='Remove this item from the draft?',icon='TRASH');return
         entry=catalog.info(item)
         if item['Type']['InventoryType']!='Technology':
@@ -345,7 +455,7 @@ class BBE_OT_ship_technology_details(Dialog,bpy.types.Operator):
         item=at(current_inventory(),state()['selected'])
         l=i18n.localized_layout(self.layout)
         if item:
-            l.label(text=catalog.info(item).get('name') or item['Id'])
+            l.label(text=catalog.display_name(item))
             l.label(text=item['Id']);draw_bonus_details(l,item)
     def execute(self,context):
         finish_dialog();return {'FINISHED'}
@@ -532,31 +642,24 @@ class BBE_OT_ship_replace_review(Dialog, bpy.types.Operator):
 
 
 class BBE_OT_ship_save(Dialog,bpy.types.Operator):
-    bl_idname='bbe.ship_save';bl_label='Save Ship Changes'
-    def invoke(self,context,event):return context.window_manager.invoke_props_dialog(self,width=610)
-    def draw(self,context):
-        s=state();l=i18n.localized_layout(self.layout)
-        l.label(text='Write the reviewed draft to this save slot?',icon='QUESTION')
-        for p in s['links']:l.label(text=str(p))
-        l.label(text='Both save points will receive this draft, based on the latest save.')
-        l.label(text='Verified backups are created before replacement.')
-        for plan in s.get('repairs', []):
-            l.label(text=f"REPLACE {plan['context']} slot {plan['index']+1}: " + ('entire ship' if plan['mode']=='FULL' else 'build objects'), icon='ERROR')
-        if any(s.get('link_issues', {}).values()):
-            l.label(text='Other uncertain ownership records will be preserved exactly.', icon='INFO')
-        for ctx in core.contexts(s['root']):
-            count=sum(core.occupied(v) for v in core.ships(s['root'],ctx));l.label(text=f'{ctx}: {count} owned ships')
+    bl_idname='bbe.ship_save';bl_label='Save Equipment/Ship Changes'
     def execute(self,context):
         try:
+            from . import equipment_manager, equipment_ui
             s=state()
-            ship_repair.validate_reviewed_draft(s['original'],s['root'],s.get('repairs', []))
-            if s['root']==s['original']:raise ValueError('No changes to save')
-            backups=ship_files.commit(s['root'],s['links'],s['hashes'])
-            s['original']=copy.deepcopy(s['root']);s['dirty']=False;_,s['hashes'],s['source']=ship_files.read(s['links'])
-            s['repairs'] = []; refresh_status(s)
-            s['error']=f'Saved. {len(backups)} verified backups created.'
-            s['source_scene'].nms_save_data.refresh_bases_list()
+            if not equipment_manager.dirty():
+                finish_dialog()
+                return {'CANCELLED'}
+            backups=equipment_manager.save(s)
         except Exception as exc:return self.fail(exc)
+        message=f'Saved. {len(backups)} verified backups created.'
+        try:
+            s['source_scene'].nms_save_data.refresh_bases_list()
+        except Exception as exc:
+            message += f' Refresh the Save Manager list. {exc}'
+        s['error'] = message
+        if equipment_ui.SESSION is not None:
+            equipment_ui.SESSION['error'] = message
         finish_dialog();return {'FINISHED'}
 
 
@@ -673,6 +776,28 @@ def rect(x,y,w,h,colour):
     p.extend(vertices);c.extend([colour]*6)
 
 
+# Four short arcs per card keep the grid and controls in the same GPU batch.
+_CORNER_ARCS = tuple(
+    tuple((math.cos(math.radians(start + step * 22.5)), math.sin(math.radians(start + step * 22.5)))
+          for step in range(5))
+    for start in (180, 270, 0, 90)
+)
+
+
+def rounded_rect(x, y, w, h, colour, radius=5):
+    radius = min(radius, w / 2, h / 2)
+    if radius <= 0:
+        return
+    corners = ((x + radius, y + radius), (x + w - radius, y + radius),
+               (x + w - radius, y + h - radius), (x + radius, y + h - radius))
+    edge = [(cx + dx * radius, cy + dy * radius)
+            for (cx, cy), arc in zip(corners, _CORNER_ARCS) for dx, dy in arc]
+    vertices = FRAME['pos']
+    for i in range(1, len(edge) - 1):
+        vertices.extend((edge[0], edge[i], edge[i + 1]))
+    FRAME['colour'].extend([colour] * (3 * (len(edge) - 2)))
+
+
 def icon_overlay(x,y,w,h,colour):
     p=FRAME['overlay_pos'];c=FRAME['overlay_colour']
     p.extend(((x,y),(x+w,y),(x+w,y+h),(x,y),(x+w,y+h),(x,y+h)))
@@ -683,215 +808,505 @@ def text(x,y,value,size=13,colour=(.88,.91,.96,1),width=10000):
     FRAME['text'].append((x,y,str(value),size,colour,width))
 
 
-def icon(x,y,w,index):
-    global ATLAS
-    if index<0:return
-    if ATLAS is None:
-        img=bpy.data.images.load(str(core.RES/'ship_inventory_icons.png'),check_existing=True)
-        ATLAS=gpu.texture.from_image(img)
-    u=index/40;v=(index+1)/40
-    FRAME['icon_pos'].extend(((x,y),(x+w,y),(x+w,y+w),(x,y),(x+w,y+w),(x,y+w)))
-    FRAME['icon_uv'].extend(((u,0),(v,0),(v,1),(u,0),(v,1),(u,1)))
+def corvette_art(session, ship):
+    """Read a ship's linked hull once, outside the per-cell drawing path."""
+    if not core.corvette(ship):
+        return {}
+    context, index = session['context'], session['index']
+    stamp = (id(session['root']), context, index)
+    cached = session.get('corvette_art')
+    if cached and cached[0] == stamp:
+        return cached[1]
+    from . import ship_inventory_art
+    bases = core.get(core.player(session['root'], context), 'PersistentPlayerBases', [])
+    matches = ship_repair.linked_builds(session['root'], context, index) if isinstance(bases, list) else []
+    parts = core.get(bases[matches[0]], 'Objects', []) if len(matches) == 1 else []
+    overrides = ship_inventory_art.corvette_overrides(parts) if isinstance(parts, list) else {}
+    session['corvette_art'] = stamp, overrides
+    return overrides
 
 
-def flush_frame():
-    shader=gpu.shader.from_builtin('SMOOTH_COLOR')
-    shader.bind()
-    batch_for_shader(shader,'TRIS',{'pos':FRAME['pos'],'color':FRAME['colour']}).draw(shader)
-    if FRAME['icon_pos']:
-        shader=gpu.shader.from_builtin('IMAGE');shader.bind();shader.uniform_sampler('image',ATLAS)
-        batch_for_shader(shader,'TRIS',{'pos':FRAME['icon_pos'],'texCoord':FRAME['icon_uv']}).draw(shader)
-    if FRAME['overlay_pos']:
-        shader=gpu.shader.from_builtin('SMOOTH_COLOR');shader.bind()
-        batch_for_shader(shader,'TRIS',{'pos':FRAME['overlay_pos'],'color':FRAME['overlay_colour']}).draw(shader)
+def icon_rect(item, x, y, size, corvette=None):
+    from . import ship_inventory_art
+    kind, identifier = item.get('Type', {}).get('InventoryType'), item.get('Id')
+    key = ship_inventory_art.icon_key(kind, identifier, corvette)
+    if key is not None:
+        FRAME['icons'].append((key, kind, identifier, x, y, size))
+    grade = ship_inventory_art.class_badge(kind, identifier)
+    if grade is not None:
+        badge_size = size * .66
+        # The native 64px square has transparent margins around the tall shield.
+        badge_key = ship_inventory_art.icon_key('Badge', grade)
+        FRAME['icons'].append((badge_key, 'Badge', grade,
+                               x-size*.10, y+size-badge_size+size*.03, badge_size))
+    return grade
+
+
+def empty_frame(scale=1.0, origin=(0, 0)):
+    return dict(pos=[], colour=[], icons=[], overlay_pos=[], overlay_colour=[], text=[], scale=scale, origin=origin)
+
+
+def flush_frame(extra_icons=()):
+    scale = FRAME['scale']
+    ox, oy = FRAME['origin']
+    def transformed(coordinates):
+        if scale == 1 and not (ox or oy):
+            return coordinates
+        return [(x*scale + ox, y*scale + oy) for x, y in coordinates]
+    def draw_colours(positions, colours):
+        if not FRAME[positions]:
+            return
+        shader = gpu.shader.from_builtin('SMOOTH_COLOR')
+        shader.bind()
+        batch_for_shader(shader, 'TRIS', {'pos':transformed(FRAME[positions]), 'color':FRAME[colours]}).draw(shader)
+    draw_colours('pos', 'colour')
+    if FRAME['icons']:
+        from . import ship_icon_atlas
+        atlas = ship_icon_atlas.for_grid(FRAME.get('atlas_session', SESSION),
+                                        [*FRAME['icons'], *extra_icons] if extra_icons else FRAME['icons'])
+        vertices, uv = [], []
+        for key, _, _, x, y, size in FRAME['icons']:
+            if key not in atlas['bounds']:
+                continue
+            u0, v0, u1, v1 = atlas['bounds'][key]
+            right, top = x+size, y+size
+            vertices.extend(((x,y),(right,y),(right,top),(x,y),(right,top),(x,top)))
+            uv.extend(((u0,v0),(u1,v0),(u1,v1),(u0,v0),(u1,v1),(u0,v1)))
+        if vertices:
+            shader = gpu.shader.from_builtin('IMAGE')
+            shader.bind()
+            shader.uniform_sampler('image', atlas['texture'])
+            batch_for_shader(shader, 'TRIS', {'pos':transformed(vertices), 'texCoord':uv}).draw(shader)
+    draw_colours('overlay_pos', 'overlay_colour')
     for x,y,value,size,colour,width in FRAME['text']:
-        blf.size(0,size)
-        if blf.dimensions(0,value)[0]>width:
+        blf.size(0,max(1, round(size * scale)))
+        width *= scale
+        if blf.dimensions(0,value)[0] > width:
+            ellipsis = '…'
             lo,hi=0,len(value)
             while lo<hi:
                 mid=(lo+hi+1)//2
-                if blf.dimensions(0,value[:mid])[0]<=width:lo=mid
+                if blf.dimensions(0,value[:mid]+ellipsis)[0]<=width:lo=mid
                 else:hi=mid-1
-            value=value[:lo]
-        blf.color(0,*colour);blf.position(0,x,y,0);blf.draw(0,value)
+            value=value[:lo]+ellipsis if lo else ''
+        blf.color(0,*colour);blf.position(0,x*scale+ox,y*scale+oy,0);blf.draw(0,value)
 
 
-def layout_geometry(region):
-    w,h=region.width,region.height
-    cell=min(105,max(48,(w-290)/10),max(48,(h-300)/6))
-    return 255,h-170,cell,cell
+PANEL_WIDTH, PANEL_HEIGHT = 1100, 660
+
+
+def panel_geometry(area, region, ui_scale, position):
+    left, right = 0, region.width
+    region_x = getattr(region, 'x', 0)
+    # In overlap mode Blender includes the toolbar/sidebar in the WINDOW
+    # region. Keep every panel control reachable when the sidebar is open.
+    for other in getattr(area, 'regions', ()):
+        if other.type not in ('TOOLS', 'UI') or other.width <= 1:
+            continue
+        if other.x + other.width/2 < region_x + region.width/2:
+            left = max(left, other.x + other.width - region_x)
+        else:
+            right = min(right, other.x - region_x)
+    usable = max(1, right - left)
+    margin = min(24 * ui_scale, usable * .04, region.height * .04)
+    scale = max(.001, min(ui_scale, .95*(usable-2*margin)/PANEL_WIDTH,
+                          .95*(region.height-2*margin)/PANEL_HEIGHT))
+    width, height = PANEL_WIDTH*scale, PANEL_HEIGHT*scale
+    limits = (left+margin, margin, max(left+margin,right-margin-width),
+              max(margin,region.height-margin-height))
+    min_x,min_y,max_x,max_y = limits
+    x,y = position if position is not None else ((max_x+min_x)/2, (max_y+min_y)/2)
+    return (max(min_x,min(max_x,x)), max(min_y,min(max_y,y)), width, height), scale, limits
+
+
+def panel_hitboxes(boxes, origin, scale):
+    ox, oy = origin
+    return [(ox + x*scale, oy + y*scale, w*scale, h*scale, action)
+            for x,y,w,h,action in boxes]
+
+
+def inside_box(x, y, box):
+    return box[0] <= x <= box[0]+box[2] and box[1] <= y <= box[1]+box[3]
+
+
+def draw_hyperslot_buttons(button, cell, valid, specials):
+    charged = cell in specials
+    button(537, 516, 136, 'Remove hyperslot' if charged else 'Add hyperslot',
+           ('remove_special' if charged else 'add_special', None),
+           height=29, enabled=charged or cell in valid)
+    button(679, 516, 136, 'Move hyperslot', ('special', None), height=29, enabled=charged)
+
+
+def panel_background(w, h):
+    rounded_rect(0,0,w,h,surface.EDGE,11)
+    rounded_rect(1,1,w-2,h-2,surface.INK,10)
+    for x in (10,14):
+        for y in (h-34,h-29,h-24):
+            rounded_rect(x,y,2.3,2.3,surface.MUTED,1)
+
+
+def draw_item_face(item, ix, iy, art_size, overrides, tint):
+    from . import ship_inventory as catalog
+    grade = icon_rect(item, ix, iy, art_size, overrides)
+    icon_overlay(ix, iy, art_size, 14, (.008,.013,.025,.88))
+    text(ix+2, iy+3, catalog.display_name(item, compact=True), 10, tint, width=art_size-4)
+    amount = catalog.amount_label(item, catalog.info(item))
+    if amount:
+        width = min(art_size, 6+len(amount)*7)
+        left = ix+art_size-width
+        icon_overlay(left, iy+art_size-14, width, 14, (.008,.013,.025,.88))
+        text(left+3, iy+art_size-11, amount, 10, tint, width=width-4)
+    return grade
 
 
 def draw_overlay(self):
     global FRAME
-    s=SESSION
-    if not s or bpy.context.area!=self._area or bpy.context.region.type!='WINDOW':return
-    region=bpy.context.region;w,h=region.width,region.height
-    FRAME={'pos':[],'colour':[],'icon_pos':[],'icon_uv':[],'overlay_pos':[],'overlay_colour':[],'text':[]}
-    gpu.state.blend_set('ALPHA');rect(0,0,w,h,(.022,.03,.045,1));self._buttons=[];self._cells=[];self._popup_buttons=[]
-    if s.get('roll_search') is not None:
-        from . import ship_roll_finder
-        ship_roll_finder.draw(sys.modules[__name__],self,region)
-        flush_frame();gpu.state.blend_set('NONE');return
-    def button(x,y,bw,title,action,active=False,enabled=True,warning=None):
-        rect(x,y,bw,27,(.12,.31,.45,1) if active else (.09,.12,.17,1))
-        text(x+7,y+(15 if warning else 8),('! ' if warning else '')+title,11 if warning else 12,(1,.32,.32,1) if warning else (.88,.91,.96,1) if enabled else (.4,.44,.5,1),width=bw-10)
-        if warning:text(x+7,y+3,warning,9,(1,.48,.48,1),width=bw-10)
-        if enabled:self._buttons.append((x,y,bw,27,action))
-    text(18,h-31,'SHIP MANAGEMENT (BETA)',20)
-    text(320,h-30,'Inventory & Technology',19)
-    dirty=s.get('dirty',False);text(w-185,h-28,'Unsaved draft' if dirty else 'Saved snapshot',13)
-    for i,ctx in enumerate(core.contexts(s['root'])):button(18+i*112,h-70,106,'Main' if ctx=='Main' else 'Expedition',('context',ctx),s['context']==ctx)
+    s = SESSION
+    if not s or bpy.context.region.type != 'WINDOW':
+        return
+    if hasattr(self,'_owner_space'):
+        if bpy.context.window != MANAGER_WINDOW or bpy.context.space_data.as_pointer() != self._owner_space:
+            return
+        self._area, self._region = bpy.context.area, bpy.context.region
+    elif bpy.context.area != self._area:
+        return
+    from . import equipment_manager
+    if equipment_manager.active_tab() != 'SHIPS':
+        from . import equipment_ui
+        equipment_ui.draw(equipment_ui.ACTIVE_UI)
+        return
+    region = bpy.context.region
+    self._buttons, self._cells, self._popup_buttons = [], [], []
+    preview = getattr(self,'_ship_preview',None)
+    if preview:
+        preview.box = None
+    bounds, scale, limits = panel_geometry(self._area, region,
+        max(.75, bpy.context.preferences.system.ui_scale), getattr(self, '_panel_position', None))
+    self._panel_bounds, self._panel_scale, self._panel_limits = bounds, scale, limits
+    origin = bounds[:2]
+    surface.use_theme(bpy.context)
+    gpu.state.blend_set('ALPHA')
+    try:
+        FRAME = empty_frame(scale, origin)
+        panel_background(PANEL_WIDTH, PANEL_HEIGHT)
+        if s.get('roll_search') is not None:
+            from . import ship_roll_finder
+            ship_roll_finder.draw(sys.modules[__name__], self, PANEL_WIDTH, PANEL_HEIGHT)
+            self._roll_buttons = panel_hitboxes(self._roll_buttons, origin, scale)
+            self._roll_bar = panel_hitboxes([(*self._roll_bar, None)], origin, scale)[0][:4]
+            flush_frame()
+            return
+        draw_inventory_window(self, s, PANEL_WIDTH, PANEL_HEIGHT, scale)
+        for boxes in (self._buttons, self._cells, self._popup_buttons):
+            boxes[:] = panel_hitboxes(boxes, origin, scale)
+    finally:
+        gpu.state.blend_set('NONE')
+
+
+def draw_inventory_window(self, s, w, h, scale):
+    global FRAME
+    from . import equipment_manager
+    pad = 16
+    gap = 12
+    top_edge = h - 68
+    rail = min(236, max(182, w * .15))
+    inspector = min(292, max(232, w * .175))
+    center = pad + rail + gap
+    right = w - pad - inspector
+    center_w = right - gap - center
+    ink, card = surface.INK, surface.SURFACE
+    fg, muted = surface.TEXT, surface.MUTED
+    accent = surface.ACCENT
+    field = surface.paint.mix(card, fg, .065)
+    warning = (1., .63, .35, 1.)
+    ox, oy = FRAME['origin']
+    mx, my = getattr(self, '_mouse', (-1, -1))
+    mouse = ((mx-ox)/scale, (my-oy)/scale)
+
+    def button(x, y, bw, title, action, active=False, enabled=True, *, height=29, plain=False,
+               primary=False, danger=False):
+        hovered = enabled and x <= mouse[0] <= x+bw and y <= mouse[1] <= y+height
+        fill = field
+        label = fg if enabled else surface.paint.mix(card, muted, .63)
+        if primary and enabled:
+            fill, _, label = surface.primary_button_colors(surface.PRIMARY, fg, hovered)
+        elif active or hovered:
+            fill = surface.HOVER
+        elif not enabled:
+            fill = surface.paint.mix(card, field, .45)
+        if not plain or active or hovered:
+            rounded_rect(x,y,bw,height,fill)
+        if active:
+            rounded_rect(x+2,y+5,3,height-10,accent,1.5)
+        font = 11 if bw < 85 else 12
+        text(x+8, y+(height-font)/2+1, title, font, warning if danger else label, bw-13)
+        if enabled:
+            self._buttons.append((x,y,bw,height,action))
+
+    equipment_manager.draw_tabs(self, 'SHIPS')
+    dirty = equipment_manager.dirty()
+    editing = s.get('stat_edit')
+    pending = manager_names.pending(s) or (editing and editing['text'] != str(core.get(editing['stat'], 'Value')))
+    status = 'Editing name' if manager_names.pending(s) else 'Editing stat' if pending else 'Unsaved draft' if dirty else 'Saved snapshot'
+    text(w-335,h-37,status,13,accent if dirty or pending else muted,110)
+    button(w-218,h-48,126,'Save Changes',('save',None),enabled=dirty or pending,primary=True,height=34)
+    button(w-84,h-48,68,'Close',('close',None),height=34)
+    rect(pad,h-59,w-2*pad,1,surface.EDGE)
+    bottom=38
+    rounded_rect(pad,bottom,rail,top_edge-bottom,card,10)
+    rounded_rect(center,bottom,center_w,top_edge-bottom,card,10)
+    left=pad+10
+    rail_w=rail-20
+    text(left+3,top_edge-28,'Fleet',17,fg)
+    contexts=core.contexts(s['root'])
+    tab_w=(rail_w-(len(contexts)-1)*4)/len(contexts)
+    for i,ctx in enumerate(contexts):
+        button(left+i*(tab_w+4),top_edge-69,tab_w,'Main' if ctx=='Main' else 'Expedition',
+               ('context',ctx),s['context']==ctx)
+    if s['context'] in s.get('fleet_errors', {}):
+        text(center+14,top_edge-31,'Ship slots unavailable',19,fg,center_w-28)
+        text(center+14,top_edge-58,s['fleet_errors'][s['context']],13,muted,center_w-28)
+        flush_frame()
+        return
     owned=core.ships(s['root'],s['context'])
+    ship=owned[s['index']]
     restricted=bool(s.get('link_issues',{}).get(s['context'])) or pending_repair(s)
     slot_issues=s.get('slot_issues',{}).get(s['context'],{})
     if any(s.get('link_issues',{}).values()) or any(slot_issues.values()):
-        button(600,h-38,220,'Ownership notice / Link Status',('links',None))
-    for i,ship in enumerate(owned):
-        label=core.get(ship,'Name') or ('Unnamed ship' if core.occupied(ship) else 'EMPTY')
-        button(18,h-110-i*30,216,f'{i+1:02}  {label}',('ship',i),i==s['index'],warning=next(iter(slot_issues.get(i,[])),None))
-    button(18,h-490,103,'Move Up',('move',-1),enabled=not restricted);button(131,h-490,103,'Move Down',('move',1),enabled=not restricted)
-    button(18,h-526,216,'Add Minimal Corvette',('add',None),enabled=not restricted)
-    cls=core.get(core.get(core.get(owned[s['index']],'Inventory',{}),'Class',{}),'InventoryClass','—')
-    button(18,h-562,216,'Ship Class: '+cls,('class',None))
-    button(18,h-598,103,'Repair Build...',('repair',None))
-    button(131,h-598,103,'Replace File...',('replace',None))
-    button(18,75,216,'Save Changes...',('save',None));button(18,38,216,'Close',('close',None))
-    button(w-37,h-38,28,'X',('close',None))
-    for i,(container,label) in enumerate((('Inventory_TechOnly','Technology'),('Inventory','Cargo'))):
-        button(255+i*132,h-70,124,label,('container',container),s['container']==container)
-    ship=owned[s['index']]
-    if restricted:
-        text(18,105,'Ship links locked — see Link Status',11,(1,.75,.38,1),216)
+        button(left+46,top_edge-35,rail_w-46,'Review ship links…',('links',None),danger=True,height=25)
+    row_h=min(33,(top_edge-bottom-244)/max(1,len(owned)))
+    for i,record in enumerate(owned):
+        label=core.get(record,'Name') or ('Unnamed ship' if core.occupied(record) else 'Empty slot')
+        issue=bool(slot_issues.get(i))
+        button(left,top_edge-81-(i+1)*row_h,rail_w,
+               f'{i+1:02}   {"! " if issue else ""}{label}',('ship',i),
+               i==s['index'],height=row_h-2,plain=True,danger=issue)
+    split=(rail_w-5)/2
+    y=bottom+118
+    rect(left,y+35,rail_w,1,surface.EDGE)
+    button(left,y,split,'Move up',('move',-1),enabled=not restricted)
+    button(left+split+5,y,split,'Move down',('move',1),enabled=not restricted)
+    button(left,y-35,rail_w,'Add minimal Corvette',('add',None),enabled=not restricted)
+    cls=core.get(core.get(core.get(ship,'Inventory',{}),'Class',{}),'InventoryClass','—')
+    button(left,y-70,rail_w,'Ship class  ·  '+cls,('class',None))
+    button(left,y-105,split,'Repair…',('repair',None))
+    button(left+split+5,y-105,split,'Replace…',('replace',None))
+
+    cx=center+14
+    inner=center_w-28
+    title=core.get(ship,'Name') or ('Unnamed ship' if core.occupied(ship) else 'Empty ship slot')
+    if s.get('error'):
+        text(pad+2,15,s['error'],12,warning,w-2*pad)
     if not core.occupied(ship):
-        text(275,h-140,'Empty slot — select an owned ship to edit.' if restricted else 'Empty ship slot - add a minimal Corvette to begin.',16)
-        flush_frame();gpu.state.blend_set('NONE');return
-    messages=slot_issues.get(s['index'],[])
-    if messages:
-        text(255,h-137,'! '+messages[0],12,(1,.38,.38,1),w-275)
-        text(255,h-155,'Repair keeps your saved build and readable ship data. Link Status shows all issues.',11,(1,.65,.65,1),w-275)
-    try:
-        inv=current_inventory();core.validate_inventory(inv)
-    except (ValueError,TypeError,KeyError,AttributeError):
-        text(255,h-190,'Inventory cannot be edited safely. Repair Build can retain its parts and review data resets.',13,(1,.45,.45,1),w-275)
-        flush_frame();gpu.state.blend_set('NONE');return
-    for i,(label,action) in enumerate((('Add item','insert'),('Edit / Roll','edit'),('Remove','remove'),('Unlock All','unlock'),('Move Hyperslot','special'))):
-        button(255+i*112,h-108,105,label,(action,None))
-    button(815,h-108,132,'Edit Ship Stats...',('stats',None))
-    if s['container']=='Inventory_TechOnly':
-        copy_x,copy_y=(954,h-108) if w>=1250 else (526,h-70)
-        button(copy_x,copy_y,96,'Copy All',('copy_technology',None))
-        clipboard=s.get('technology_clipboard')
-        if clipboard:
-            button(copy_x+103,copy_y,182,'Paste All Technology',('paste_technology',None))
-            if w>=1250:text(530,h-62,'Copied: '+clipboard['name'],12,width=w-560)
-    from . import ship_inventory as catalog
-    inv=current_inventory();linked=catalog.links(inv);x0,top,cw,ch=layout_geometry(region)
-    valid={(v['X'],v['Y']) for v in inv.get('ValidSlotIndices',[])}
-    specials={(v['Index']['X'],v['Index']['Y']) for v in inv.get('SpecialSlots',[]) if v['Type']['InventorySpecialSlotType']=='TechBonus'}
-    rows=6
+        text(cx,top_edge-31,title,19,fg,inner)
+        preview = getattr(self,'_ship_preview',None)
+        if preview:
+            preview.select(s,ship)
+        text(cx,top_edge-76,'Select an owned ship.' if restricted else 'Add a minimal Corvette to use this slot.',14,muted,inner)
+        flush_frame()
+        return
+    from . import ship_preview
+    if getattr(self,'_ship_preview',None) is None:
+        self._ship_preview = ship_preview.Preview(self._area)
+    preview = self._ship_preview
+    preview.select(s,ship)
+    if preview.expanded and preview.model:
+        rounded_rect(center,bottom,w-pad-center,top_edge-bottom,card,10)
+        text(cx,top_edge-29,title,17,fg,w-center-300)
+        button(w-255,top_edge-39,103,'Reset view',('reset_preview',None))
+        button(w-146,top_edge-39,116,'Back to inventory',('ship_preview',False))
+        text(cx,bottom+16,'Left-drag to pan   ·   Right-drag to orbit   ·   Scroll to zoom',12,muted,w-center-40)
+        flush_frame()
+        preview.draw((cx,bottom+43,w-pad-cx-12,top_edge-bottom-95),FRAME)
+        return
+    manager_names.draw(self,s,cx,top_edge-40,inner,title)
+    for i,(container,label) in enumerate((('Inventory_TechOnly','Technology'),('Inventory','Cargo'))):
+        button(cx+i*112,top_edge-76,108,label,('container',container),s['container']==container)
     page=s.get('cargo_page',0) if s['container']=='Inventory' else 0
     if s['container']=='Inventory':
-        button(820,h-70,98,'Rows 1–6' if page==0 else 'Rows 7–12',('page',None),True)
-        text(930,h-62,'Mouse wheel changes cargo rows',12)
+        button(cx+inner-117,top_edge-76,117,'Rows 1–6   ▾' if page==0 else 'Rows 7–12   ▾',('page',None))
+    panel_x=right+14
+    panel_w=inspector-28
+    preview_height = 113 if preview.model or preview.job else 57
+    rounded_rect(right,top_edge-preview_height,inspector,preview_height,card,10)
+    text(panel_x,top_edge-22,'Ship preview',14,fg,panel_w-62)
+    if preview.model:
+        button(right+inspector-71,top_edge-26,61,'Enlarge',('ship_preview',True),height=20)
+    preview_rect = (panel_x,top_edge-preview_height+16,panel_w,preview_height-45)
+    text(panel_x,top_edge-preview_height+5 if preview.model else top_edge-44,preview.message,10,muted,panel_w)
+    stats_top = top_edge-preview_height-6
+    stats_height = 47+max(1,len(ship_stats(ship)))*29
+    rounded_rect(right,stats_top-stats_height,inspector,stats_height,card,10)
+    text(panel_x,stats_top-18,'Ship stats',15,fg)
+    text(panel_x,stats_top-34,'Base values before bonuses',10,muted,panel_w)
+    if ship_stats(ship):
+        draw_stat_fields(self,ship,panel_x,stats_top-40,panel_w)
+    else:
+        text(panel_x,stats_top-57,'This ship has no saved base stats.',12,muted,panel_w)
+    messages=slot_issues.get(s['index'],[])
+    content_top=top_edge-89
+    if messages:
+        text(cx,content_top-13,'! '+messages[0],12,warning,inner)
+        content_top-=24
+    try:
+        inv=current_inventory()
+        core.validate_inventory(inv)
+    except (ValueError,TypeError,KeyError,AttributeError):
+        text(cx,content_top-28,'Inventory unavailable. Use Repair to review this build.',13,warning,inner)
+        flush_frame()
+        return
+    valid={(v['X'],v['Y']) for v in inv.get('ValidSlotIndices',[])}
+    specials={(v['Index']['X'],v['Index']['Y']) for v in inv.get('SpecialSlots',[]) if v['Type']['InventorySpecialSlotType']=='TechBonus'}
+    if s['container']=='Inventory_TechOnly':
+        draw_hyperslot_buttons(button, s['selected'], valid, specials)
+    tools=(('Add item','insert'),('Edit / Roll' if s['container']=='Inventory_TechOnly' else 'Edit quantity','edit'),
+           ('Remove','remove'),('Unlock all','unlock'))
+    button_w=min(117,(inner-5*(len(tools)-1))/len(tools))
+    for i,(label,action) in enumerate(tools):
+        button(cx+i*(button_w+5),content_top-31,button_w,label,(action,None))
+    from . import ship_inventory as catalog
+    overrides = corvette_art(s, ship) if s['container'] == 'Inventory_TechOnly' else None
+    linked=catalog.links(inv)
+    grid_top=content_top-45
+    cw=ch=min(inner/10,(grid_top-bottom-41)/6)
+    x0=cx+(inner-10*cw)/2
+    top=grid_top
+    rows=6
     cells={(v['Index']['X'],v['Index']['Y']):v for v in inv.get('Slots',[])}
+    drag = getattr(self, '_drag', None)
+    source = drag[0] if drag else None
     self._cells=[]
     for y in range(rows):
         for x in range(10):
             px=x0+x*cw;py=top-(y+1)*ch;pos=(x,y+6*page);item=cells.get(pos)
-            border=(*linked[pos]['colour'],1) if pos in linked else (.18,.22,.28,1)
-            bg=(.20,.10,.34,1) if pos in specials else (.065,.09,.13,1) if pos in valid else (.028,.033,.044,1)
+            border=(*linked[pos]['colour'],1) if pos in linked else surface.EDGE
+            bg = field if pos in valid else ink
+            selected_slot = pos == s['selected']
+            size = cw-4
+            if drag and pos != source and pos in valid and pos == self._hover:
+                rounded_rect(px-2,py-2,size+4,size+4,accent,7)
+            elif selected_slot:
+                rounded_rect(px-1,py-1,size+2,size+2,fg,7)
             if pos in specials:
-                purple=(.89,.38,1,1)
-                rect(px,py,cw-3,ch-3,purple)
-                if pos in linked:
-                    rect(px+3,py+3,cw-9,ch-9,border)
-                    rect(px+6,py+6,cw-15,ch-15,bg)
-                else:rect(px+3,py+3,cw-9,ch-9,bg)
-            else:
-                rect(px,py,cw-3,ch-3,border)
-                rect(px+3,py+3,cw-9,ch-9,bg)
-            if item:
-                data=catalog.info(item)
-                if s['container']=='Inventory_TechOnly':
-                    inset=7 if pos in specials and pos in linked else 4
-                    icon(px+inset,py+inset,min(cw-3-2*inset,ch-3-2*inset),data.get('icon',-1))
-                    icon_overlay(px+inset,py+inset,cw-3-2*inset,18,(.008,.013,.025,.88))
-                    if pos not in linked:
-                        icon_overlay(px+inset+3,py+ch-8,cw-9-2*inset,2,(.88,.91,.96,1))
-                    if data.get('chargeable'):
-                        icon_overlay(px+cw-37,py+ch-21,29,15,(.008,.013,.025,.80))
-                tint=(.94,.62,1,1) if pos in specials else (.88,.91,.96,1)
-                name=data.get('name') or item['Id']
-                label_x=px+inset+5 if s['container']=='Inventory_TechOnly' else px+5
-                text(label_x,py+5,name,10,tint,width=cw-(label_x-px)-5)
-                if s['container']=='Inventory' or data.get('chargeable'):
-                    text(px+cw-32,py+ch-16,str(item['Amount']),10,tint,width=29)
-            elif pos not in valid:text(px+7,py+ch/2-3,'Locked',10,width=cw-12)
-            if pos in specials:text(px+5,py+ch-15,'SC',10,(.94,.62,1,1))
-            if pos==s['selected']:
-                rect(px,py,cw-3,2,(.9,.94,1,1));rect(px,py,2,ch-3,(.9,.94,1,1));rect(px,py+ch-5,cw-3,2,(.9,.94,1,1));rect(px+cw-5,py,2,ch-3,(.9,.94,1,1))
+                rounded_rect(px+1,py+1,size-2,size-2,(.89,.38,1,1),6)
+            inset = 4 if pos in specials else 1
+            if pos in linked or pos not in specials:
+                rounded_rect(px+inset,py+inset,size-2*inset,size-2*inset,border,5)
+                inset += 2 if pos in linked else 1
+            rounded_rect(px+inset,py+inset,size-2*inset,size-2*inset,bg,3)
+            grade = None
+            if item and pos != source:
+                inset = 7 if pos in specials and pos in linked else 4
+                ix, iy = px+inset, py+inset
+                art_size = size-2*inset
+                tint = (.94,.72,1,1) if pos in specials else (.94,.95,.98,1)
+                grade = draw_item_face(item, ix, iy, art_size, overrides, tint)
+            elif pos not in valid:text(px+7,py+ch/2-3,'Locked',10,muted,width=cw-12)
+            if pos in specials:
+                sc_x,sc_y = (ix+art_size-20, iy+14) if grade else (px+4,py+ch-20)
+                icon_overlay(sc_x,sc_y,20,14,(.10,.035,.17,.94))
+                text(sc_x+2,sc_y+4,'SC',10,(.94,.72,1,1))
             self._cells.append((px,py,cw-3,ch-3,pos))
-    if w>=1610:
-        panel=1320;rect(panel,113,w-panel-16,h-252,(.055,.075,.105,1))
-        text(panel+12,h-164,'SHIP STATS',16)
-        text(panel+12,h-194,'Saved base rolls',12,(.65,.75,.85,1))
-        base=core.get(owned[s['index']],'Inventory',{})
-        for i,stat in enumerate(core.get(base,'BaseStatValues',[])):
-            name=core.get(stat,'BaseStatID','').lstrip('^').replace('SHIP_','').title()
-            value=core.get(stat,'Value',0)
-            text(panel+12,h-218-i*32,name,12,width=115)
-            button(panel+127,h-227-i*32,min(135,w-panel-160),f'{value:.4f}',('stats',None))
-        text(panel+12,h-340,'Hover technology to inspect its bonuses.',11,(.65,.75,.85,1))
-    if len(specials)>4:text(255,105,f'{len(specials)} hyperslots: more than 4 may cause instability. Existing slots are preserved.',12,(1,.65,.3,1))
+    if s['container']=='Inventory_TechOnly' and len(specials)>4:
+        text(cx,bottom+14,f'{len(specials)} supercharged slots. More than four may cause instability.',12,warning,inner)
+    else:
+        text(cx,bottom+14,'SC  Supercharged    ·    Matching borders show adjacent technology' if s['container']=='Inventory_TechOnly'
+             else 'Drag to move or swap items. Scroll to change cargo rows.',11,muted,inner)
     selected=at(inv,s['selected'])
-    details=(catalog.info(selected).get('name') or selected['Id'])+'  |  '+selected['Id'] if selected else 'Select a slot'
     has_technology=selected and selected.get('Type',{}).get('InventoryType')=='Technology'
-    text(255,81,details,14,width=w-435 if has_technology else w-275)
-    if has_technology:button(w-165,74,145,'View Bonuses...',('technology_details',None))
-    text(255,58,'Hover / double-click for bonuses | Drag to move/swap | Right-click for edit and hyperslot options',12,width=w-275)
-    text(255,38,'Purple SC = supercharged | Coloured border = adjacent technology family | Diagonals do not link',12,width=w-275)
-    text(18,13,s.get('error','Edits stay in this draft until Save Changes.'),12,(1,.75,.38,1),w-36)
+    info_top=stats_top-stats_height-6
+    info_height=112 if has_technology else 86
+    rounded_rect(right,info_top-info_height,inspector,info_height,card,10)
+    text(panel_x,info_top-27,'Selected slot',15,fg)
+    if selected:
+        text(panel_x,info_top-55,catalog.display_name(selected),14,fg,panel_w)
+        text(panel_x,info_top-77,selected['Id'],11,muted,panel_w)
+        if has_technology:
+            button(panel_x,info_top-105,panel_w,'View bonuses…',('technology_details',None),height=24)
+    else:
+        text(panel_x,info_top-56,'Empty' if s['selected'] in valid else 'Locked',13,muted,panel_w)
+    if s['container']=='Inventory_TechOnly':
+        clip_top=info_top-info_height-6
+        clipboard=s.get('technology_clipboard')
+        clip_h=120 if clipboard else 76
+        rounded_rect(right,clip_top-clip_h,inspector,clip_h,card,10)
+        text(panel_x,clip_top-26,'Technology loadout',15,fg)
+        button(panel_x,clip_top-69,panel_w,'Copy all technology',('copy_technology',None))
+        if clipboard:
+            button(panel_x,clip_top-103,panel_w,'Paste all technology',('paste_technology',None))
+            text(panel_x,clip_top-116,'Copied from '+clipboard['name'],10,muted,panel_w)
+    if not s.get('error') and restricted:
+        text(pad+2,15,'Fleet order and creation are locked while ship links need review or a repair is staged.',12,warning,w-2*pad)
     # Finish all grid labels before painting the popup. GPU geometry and text
     # are batched separately, so sharing a batch put item titles over the menu.
+    if source in cells:
+        grid = FRAME
+        FRAME = empty_frame(scale, (ox, oy))
+        _, grab_x, grab_y = drag
+        size = cw-4
+        x = mouse[0] - grab_x*(cw-3)
+        y = mouse[1] - grab_y*(ch-3)
+        rounded_rect(x+3,y-4,size,size,(0,0,0,.45),6)
+        rounded_rect(x,y,size,size,fg,6)
+        rounded_rect(x+2,y+2,size-4,size-4,ink,4)
+        draw_item_face(cells[source], x+4, y+4, size-8, overrides, fg)
+        held = FRAME
+        FRAME = grid
+        flush_frame(extra_icons=held['icons'])
+        FRAME = held
+        flush_frame()
+        return
     flush_frame()
-    FRAME={'pos':[],'colour':[],'icon_pos':[],'icon_uv':[],'overlay_pos':[],'overlay_colour':[],'text':[]}
+    preview.draw(preview_rect,FRAME)
+    FRAME=empty_frame(scale,(ox,oy))
     if s.get('context_menu') is not None:
         choices=[]
         if has_technology:choices.append(('View bonuses','technology_details'))
         if selected:choices.extend((('Edit / Roll' if has_technology else 'Edit quantity','edit'),('Remove item','remove')))
         elif s['selected'] in valid:choices.append(('Add item','insert'))
-        if s['container']=='Inventory_TechOnly' and s['selected'] in specials:
-            choices.append(('Move Hyperslot','special'))
+        if s['container']=='Inventory_TechOnly':
+            if s['selected'] in specials:
+                choices.extend((('Move hyperslot','special'),('Remove hyperslot','remove_special')))
+            elif s['selected'] in valid:
+                choices.append(('Add hyperslot','add_special'))
         if choices:
-            mx,my=s['context_menu'];mw=200;mh=6+len(choices)*29
+            mx,my=s['context_menu'];mx,my=(mx-ox)/scale,(my-oy)/scale
+            mw=200;mh=6+len(choices)*29
             left=max(0,min(mx,w-mw-2));bottom=max(0,min(my-mh,h-mh-2))
-            icon_overlay(left,bottom,mw,mh,(.035,.05,.075,1))
+            rounded_rect(left,bottom,mw,mh,surface.EDGE,7)
+            rounded_rect(left+1,bottom+1,mw-2,mh-2,card,6)
             for i,(label,op) in enumerate(choices):
                 py=bottom+mh-3-(i+1)*29
-                icon_overlay(left+3,py,mw-6,27,(.09,.15,.22,1))
-                text(left+10,py+8,label,12,width=mw-18)
+                if left <= mouse[0] <= left+mw and py <= mouse[1] <= py+27:
+                    rounded_rect(left+3,py,mw-6,27,surface.HOVER)
+                text(left+10,py+8,label,12,fg,width=mw-18)
                 self._popup_buttons.append((left+3,py,mw-6,27,(op,None)))
     flush_frame()
     # Draw a separate pass so underlying grid text cannot bleed through the card.
     hover=cells.get(getattr(self,'_hover',None))
     if hover and hover.get('Type',{}).get('InventoryType')=='Technology' and not s.get('busy') and not s.get('context_menu') and not self._drag and not s.get('move_special'):
-        from . import ship_technology_stats
-        detail=ship_technology_stats.details(hover)
-        lines=[(detail['title'],15), (detail['id'],11)]
-        lines.extend((name+':  '+value,13) for name,value in detail['rows'])
-        lines.extend((line,11) for note in detail['notes'] for line in textwrap.wrap(note,55))
-        if getattr(self,'_hover',None) in specials:lines.append(('Supercharged slot: extra slot effects not included.',11))
-        lines.append(('Double-click for details. Edit / Roll previews changes.',11))
-        tw=min(420,w-16);th=24+len(lines)*23
-        mx,my=getattr(self,'_mouse',(255,top))
-        tx=mx+18 if mx+18+tw<w else mx-tw-18
-        tx=max(8,min(tx,w-tw-8));ty=max(8,min(my-th-12,h-th-8))
-        FRAME={'pos':[],'colour':[],'icon_pos':[],'icon_uv':[],'overlay_pos':[],'overlay_colour':[],'text':[]}
-        rect(tx-1,ty-1,tw+2,th+2,(.33,.54,.7,1));rect(tx,ty,tw,th,(.025,.045,.07,1))
-        for i,(line,size) in enumerate(lines):text(tx+12,ty+th-25-i*23,line,size,width=tw-24)
-        flush_frame()
-    gpu.state.blend_set('NONE')
+        draw_technology_hover(hover, self._hover in specials, mouse, w, h, scale, (ox, oy),
+                              hint='Double-click for details. Edit / Roll previews changes.')
+
+
+def draw_technology_hover(item, supercharged, mouse, w, h, scale, origin, hint=None):
+    global FRAME
+    from . import ship_technology_stats
+    detail=ship_technology_stats.details(item)
+    lines=[(detail['title'],15), (detail['id'],11)]
+    lines.extend((name+':  '+value,13) for name,value in detail['rows'])
+    lines.extend((line,11) for note in detail['notes'] for line in textwrap.wrap(note,55))
+    if supercharged:lines.append(('Supercharged slot: extra slot effects not included.',11))
+    if hint:
+        lines.append((hint,11))
+    tw=min(420,w-16);th=24+len(lines)*23
+    mx,my=mouse
+    tx=mx+18 if mx+18+tw<w else mx-tw-18
+    tx=max(8,min(tx,w-tw-8));ty=max(8,min(my-th-12,h-th-8))
+    FRAME=empty_frame(scale,origin)
+    rounded_rect(tx-1,ty-1,tw+2,th+2,surface.EDGE,7);rounded_rect(tx,ty,tw,th,surface.INK,6)
+    for i,(line,size) in enumerate(lines):text(tx+12,ty+th-25-i*23,line,size,surface.TEXT,width=tw-24)
+    flush_frame()
 
 
 
@@ -904,37 +1319,104 @@ class BBE_OT_ship_move_hyperslot(bpy.types.Operator):
 
 
 class BBE_OT_ship_management_window(bpy.types.Operator):
-    bl_idname='bbe.ship_management_window';bl_label='Ship Management (Beta) Window'
-    bl_description='Manage ship slots, technology, cargo and supercharged slots'
+    bl_idname='bbe.ship_management_window';bl_label='Equipment/Ship Manager'
+    bl_description='Manage ships, exosuit inventory and multi-tools'
     def invoke(self,context,event):
         global SESSION,HANDLER,ACTIVE_UI
-        if context.area.type!='VIEW_3D':report_error(self, {'ERROR'},'Open Ship Management in the 3D View');return {'CANCELLED'}
+        if context.area.type!='VIEW_3D':report_error(self, {'ERROR'},'Open Equipment/Ship Manager in the 3D View');return {'CANCELLED'}
         try:
-            if SESSION is None:raise ValueError('Open Ship Management from a Corvette save')
-            self._area=context.area;self._space=context.space_data;self._ui_flags={p:getattr(self._space,p) for p in ('show_region_ui','show_region_toolbar','show_region_header')}
-            for p in self._ui_flags:setattr(self._space,p,False)
+            if SESSION is None:raise ValueError('Open Equipment/Ship Manager from a save slot')
+            self._area=context.area;self._owner_space=context.space_data.as_pointer()
+            self._panel_drag=None;self._panel_position=None
             self._region=next(r for r in context.area.regions if r.type=='WINDOW');self._buttons=[];self._cells=[];self._popup_buttons=[];self._drag=None;self._hover=None;self._mouse=(0,0);self._last_click=None
-            self._space.shading.type='SOLID'
             HANDLER=bpy.types.SpaceView3D.draw_handler_add(draw_overlay,(self,),'WINDOW','POST_PIXEL')
             ACTIVE_UI=self
             context.window_manager.modal_handler_add(self);context.area.tag_redraw();return {'RUNNING_MODAL'}
         except Exception as exc:report_error(self, {'ERROR'},str(exc));return {'CANCELLED'}
     def close(self):
-        global SESSION,HANDLER,ACTIVE_UI
-        if HANDLER:bpy.types.SpaceView3D.draw_handler_remove(HANDLER,'WINDOW')
-        SESSION=None;HANDLER=None;ACTIVE_UI=None
-        try:
-            for p,v in getattr(self,'_ui_flags',{}).items():setattr(self._space,p,v)
-        except ReferenceError:pass
-        redraw();return {'FINISHED'}
+        if ACTIVE_UI is self:
+            close_manager_view()
+        return {'FINISHED'}
+
     def modal(self,context,event):
         s=SESSION
-        if not s:return self.close()
+        if ACTIVE_UI is not self or not s:return {'FINISHED'}
         if s['busy']:return {'PASS_THROUGH'}
-        if s.get('roll_search') is not None:
+        if hasattr(self, '_owner_space') and (not context.area or context.area.type != 'VIEW_3D'
+                or context.window != MANAGER_WINDOW or context.space_data.as_pointer() != self._owner_space):
+            return {'PASS_THROUGH'}
+        from . import equipment_manager
+        if equipment_manager.active_tab() != 'SHIPS':
+            from . import equipment_ui
+            return equipment_ui.handle_event(equipment_ui.ACTIVE_UI, context, event)
+        mx,my=event.mouse_x-self._region.x,event.mouse_y-self._region.y
+        self._mouse=(mx,my)
+        if manager_names.handle(s,rename_ship,context,event,mx,my):
+            if event.value == 'PRESS':
+                self._area.tag_redraw()
+            return {'RUNNING_MODAL'}
+        panel = getattr(self,'_panel_bounds',None)
+        grab = getattr(self,'_panel_drag',None)
+        preview = getattr(self,'_ship_preview',None)
+        if (preview and preview.box and grab is None and not self._drag and not s.get('stat_edit')
+                and s.get('context_menu') is None and not s.get('roll_search')
+                and preview.camera.input(event,mx,my,preview.box)):
+            self._area.tag_redraw()
+            return {'RUNNING_MODAL'}
+        if grab is not None:
+            if event.type == 'MOUSEMOVE':
+                min_x,min_y,max_x,max_y = self._panel_limits
+                self._panel_position = (max(min_x,min(max_x,mx-grab[0])),
+                                        max(min_y,min(max_y,my-grab[1])))
+            elif event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+                self._panel_drag = None
+            elif event.type == 'ESC' and event.value == 'PRESS':
+                self._panel_position = grab[2]
+                self._panel_drag = None
+            self._area.tag_redraw()
+            return {'RUNNING_MODAL'}
+        # A drag begun on an item or scrollbar keeps the release, even if it
+        # ends outside the panel. Orbit, zoom and clicks elsewhere are Blender's.
+        search = s.get('roll_search')
+        outside = panel is not None and not inside_box(mx,my,panel)
+        pointer = ('MOUSE' in event.type or event.type.startswith(('TRACKPAD','NDOF')))
+        if outside and pointer and not self._drag and not (search and search.dragging):
+            if self._hover is not None:
+                self._hover = None
+                self._area.tag_redraw()
+            if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
+                s['context_menu'] = None
+                if s.get('stat_edit') and not commit_stat(s):
+                    self._area.tag_redraw()
+                    return {'RUNNING_MODAL'}
+                self._area.tag_redraw()
+            return {'PASS_THROUGH'}
+        if s.get('stat_edit') and stat_edit_event(s, context, event, self._region):
+            if event.value == 'PRESS':
+                self._area.tag_redraw()
+            return {'RUNNING_MODAL'}
+        if panel and event.type == 'LEFTMOUSE' and event.value == 'PRESS' and not outside:
+            header_height = 39 if search else 59
+            buttons = self._roll_buttons if search else self._buttons
+            if my >= panel[1]+panel[3]-header_height*self._panel_scale and not any(
+                    inside_box(mx,my,box) for box in buttons):
+                self._panel_drag=(mx-panel[0], my-panel[1], getattr(self,'_panel_position',None))
+                self._hover=None
+                s['context_menu']=None
+                self._area.tag_redraw()
+                return {'RUNNING_MODAL'}
+        if search is not None:
             from . import ship_roll_finder
             return ship_roll_finder.modal(sys.modules[__name__],self,event)
+        if self._drag and event.type in ('ESC','RIGHTMOUSE','WINDOW_DEACTIVATE') and (
+                event.value == 'PRESS' or event.type == 'WINDOW_DEACTIVATE'):
+            self._drag = None
+            self._last_click = None
+            self._area.tag_redraw()
+            return {'RUNNING_MODAL'}
         if event.type=='ESC' and event.value=='PRESS':
+            if preview and preview.expanded:
+                preview.expanded=False;redraw();return {'RUNNING_MODAL'}
             if s.get('context_menu') is not None:
                 s['context_menu']=None;redraw();return {'RUNNING_MODAL'}
             if s.get('move_special') is not None:
@@ -942,10 +1424,11 @@ class BBE_OT_ship_management_window(bpy.types.Operator):
             bpy.ops.bbe.ship_discard('INVOKE_DEFAULT');return {'RUNNING_MODAL'}
         if event.type in ('WHEELUPMOUSE','WHEELDOWNMOUSE') and s['container']=='Inventory':
             s['cargo_page']=0 if event.type=='WHEELUPMOUSE' else 1;redraw();return {'RUNNING_MODAL'}
-        if event.type not in ('LEFTMOUSE','RIGHTMOUSE','MOUSEMOVE'):return {'RUNNING_MODAL'}
-        mx,my=event.mouse_x-self._region.x,event.mouse_y-self._region.y
-        hit=lambda box:box[0]<=mx<=box[0]+box[2] and box[1]<=my<=box[1]+box[3]
-        cell=next((b[4] for b in self._cells if hit(b)),None)
+        if event.type not in ('LEFTMOUSE','RIGHTMOUSE','MOUSEMOVE'):
+            return {'PASS_THROUGH'} if outside else {'RUNNING_MODAL'}
+        hit=lambda box:inside_box(mx,my,box)
+        cell_box=next((b for b in self._cells if hit(b)),None)
+        cell=cell_box[4] if cell_box else None
         self._hover=cell;self._mouse=(mx,my)
         try:
             if event.type=='LEFTMOUSE' and event.value=='DOUBLE_CLICK' and cell is not None:
@@ -965,7 +1448,7 @@ class BBE_OT_ship_management_window(bpy.types.Operator):
                     self._area.tag_redraw();return {'RUNNING_MODAL'}
                 cell=None
             if event.type=='LEFTMOUSE' and event.value=='RELEASE' and self._drag:
-                start,special=self._drag;self._drag=None
+                start=self._drag[0];self._drag=None
                 if cell is not None and cell!=start:
                     self._last_click=None
                     inv=current_inventory()
@@ -986,12 +1469,25 @@ class BBE_OT_ship_management_window(bpy.types.Operator):
                     s['selected']=cell
                     if s.get('move_special') is not None:
                         inv=current_inventory();core.move_supercharge(inv,s['move_special'],cell);store_inventory(inv);s['move_special']=None;s['error']='Hyperslot moved; total count unchanged.'
-                    else:self._drag=(cell,False)
+                    elif at(current_inventory(), cell):
+                        x, y, width, height, _ = cell_box
+                        self._drag = (cell, (mx-x)/width, (my-y)/height)
                 if action:
                     self._last_click=None
                     op,arg=action;s['error']='';s['discard']=False
                     if op in ('context','ship','container','move','copy_technology','paste_technology'):s['move_special']=None;self._drag=None;self._hover=None
-                    if op=='context':s['context']=arg;s['index']=0;self._cells=[]
+                    if op=='manager_tab':
+                        equipment_manager.switch_tab(arg, context)
+                    elif op=='rename':
+                        ship = core.ships(s['root'],s['context'])[s['index']]
+                        manager_names.start(s,core.get(ship,'Name',''))
+                    elif op=='ship_preview':
+                        preview.expanded=arg
+                    elif op=='reset_preview':
+                        from .equipment_orbit import Camera
+                        preview.camera=Camera()
+                        preview.stamp=None
+                    elif op=='context':s['context']=arg;s['index']=0;self._cells=[]
                     elif op=='ship':s['index']=arg;self._cells=[]
                     elif op=='container':s['container']=arg;self._cells=[]
                     elif op=='page':s['cargo_page']=1-s.get('cargo_page',0);self._cells=[]
@@ -1001,11 +1497,22 @@ class BBE_OT_ship_management_window(bpy.types.Operator):
                             order=list(range(12));order[i],order[j]=order[j],order[i]
                             draft=copy.deepcopy(s['root']);core.reorder(draft,s['context'],order);s['root']=draft;s['dirty']=True;s['index']=j
                     elif op=='unlock':inv=current_inventory();core.unlock(inv,s['container']=='Inventory_TechOnly');store_inventory(inv)
+                    elif op in ('add_special','remove_special'):
+                        inv=current_inventory()
+                        if op=='add_special':
+                            core.add_supercharge(inv,s['selected'])
+                        else:
+                            core.remove_supercharge(inv,s['selected'])
+                        store_inventory(inv)
+                        s['move_special']=None
                     elif op=='special':
                         if s['container']!='Inventory_TechOnly':raise ValueError('Hyperslots belong in Technology')
                         inv=current_inventory()
                         if not any(v['Index']==dict(X=s['selected'][0],Y=s['selected'][1]) and v['Type']['InventorySpecialSlotType']=='TechBonus' for v in inv.get('SpecialSlots',[])):raise ValueError('Select an existing hyperslot first')
                         bpy.ops.bbe.ship_move_hyperslot()
+                    elif op=='stat_field':
+                        focus_stat(s, arg)
+                        s['move_special']=None;self._drag=None;self._hover=None
                     elif op=='close':bpy.ops.bbe.ship_discard('INVOKE_DEFAULT')
                     else:
                         s['busy']=True
@@ -1013,10 +1520,9 @@ class BBE_OT_ship_management_window(bpy.types.Operator):
                         elif op=='links':bpy.ops.bbe.ship_link_status('INVOKE_DEFAULT')
                         elif op=='replace':bpy.ops.bbe.ship_replace_file('INVOKE_DEFAULT')
                         elif op=='repair':bpy.ops.bbe.corvette_repair_keep('INVOKE_DEFAULT', in_manager=True)
-                        elif op=='stats':bpy.ops.bbe.ship_stats('INVOKE_DEFAULT')
                         elif op=='technology_details':bpy.ops.bbe.ship_technology_details('INVOKE_DEFAULT')
                         elif op=='add':bpy.ops.bbe.ship_add('INVOKE_DEFAULT')
-                        elif op=='save':bpy.ops.bbe.ship_save('INVOKE_DEFAULT')
+                        elif op=='save':bpy.ops.bbe.ship_save()
                         elif op=='insert':bpy.ops.bbe.ship_insert('INVOKE_DEFAULT')
                         elif op=='copy_technology':bpy.ops.bbe.ship_copy_technology()
                         elif op=='paste_technology':bpy.ops.bbe.ship_paste_technology('INVOKE_DEFAULT')
@@ -1024,173 +1530,125 @@ class BBE_OT_ship_management_window(bpy.types.Operator):
         except Exception as exc:s['error']=str(exc);s['busy']=False
         self._area.tag_redraw();return {'RUNNING_MODAL'}
     def cancel(self,context):
-        global HANDLER,ACTIVE_UI
-        if SESSION and SESSION.get('dirty'):
-            if HANDLER:bpy.types.SpaceView3D.draw_handler_remove(HANDLER,'WINDOW')
-            HANDLER=None;ACTIVE_UI=None
-        else:self.close()
+        if ACTIVE_UI is self:
+            close_manager_view()
 
 
 class BBE_OT_ship_discard(Dialog,bpy.types.Operator):
-    bl_idname='bbe.ship_discard';bl_label='Close Ship Management'
+    bl_idname='bbe.ship_discard';bl_label='Close Equipment/Ship Manager'
     def invoke(self,context,event):
+        from . import equipment_manager
         if SESSION is None:return {'CANCELLED'}
-        if not SESSION.get('dirty'):return self.execute(context)
+        if not equipment_manager.dirty():return self.execute(context)
         SESSION['busy']=True
         return context.window_manager.invoke_props_dialog(self,width=450,confirm_text='Discard Draft')
     def draw(self,context):
-        i18n.localized_layout(self.layout).label(text='Discard unsaved Ship Management changes?',icon='QUESTION')
+        i18n.localized_layout(self.layout).label(text='Discard unsaved changes across all equipment tabs?',icon='QUESTION')
         i18n.localized_layout(self.layout).label(text='Nothing has been written to the game save.')
     def execute(self,context):
-        global MANAGER_WINDOW,SESSION
-        preview=SESSION.get('preview_scene') if SESSION else None
-        restore_source_window(SESSION)
-        if ACTIVE_UI:ACTIVE_UI.close()
-        else:SESSION=None
-        window=MANAGER_WINDOW;MANAGER_WINDOW=None
-        if window and any(w==window for w in context.window_manager.windows):
-            def close_window():
-                try:
-                    with bpy.context.temp_override(window=window):bpy.ops.wm.window_close()
-                except (ReferenceError,RuntimeError):pass
-                if preview and preview.name in bpy.data.scenes and preview.users==0:
-                    bpy.data.scenes.remove(preview)
-                return None
-            bpy.app.timers.register(close_window,first_interval=.25)
+        close_manager_view()
         return {'FINISHED'}
 
 
-class BBE_OT_ship_lost(Dialog,bpy.types.Operator):
-    bl_idname='bbe.ship_lost';bl_label='Ship Management Closed'
-    def invoke(self,context,event):
-        return context.window_manager.invoke_props_dialog(self,width=450,confirm_text='Discard Draft')
-    def draw(self,context):
-        i18n.localized_layout(self.layout).label(text='The Ship Management window closed with unsaved changes.',icon='QUESTION')
-        i18n.localized_layout(self.layout).label(text='Discard this draft, or Cancel to reopen it.')
-    def execute(self,context):
-        global SESSION
-        SESSION=None
-        return {'FINISHED'}
-    def cancel(self,context):
-        if SESSION:SESSION['busy']=False
-        # Creating a new OS window while Blender is destroying this popup can
-        # crash its recursive menu handler. Reopen after the dialog is gone.
-        wm=context.window_manager
-        def reopen():
-            if SESSION and MANAGER_WINDOW is None:
-                open_manager_window(wm)
-            return None
-        bpy.app.timers.register(reopen,first_interval=.35)
+def release_manager_draft():
+    global ACTIVE_UI,HANDLER,SESSION,FRAME,SOURCE_WINDOW
+    from . import equipment_manager
+    if HANDLER is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(HANDLER, 'WINDOW')
+    if ACTIVE_UI is not None and getattr(ACTIVE_UI, '_ship_preview', None):
+        ACTIVE_UI._ship_preview.close()
+    if SESSION is not None:
+        from . import ship_inventory_art
+        SESSION.pop('inventory_icon_atlas', None)
+        ship_inventory_art.clear_cache()
+    ACTIVE_UI = HANDLER = SESSION = FRAME = SOURCE_WINDOW = None
+    equipment_manager.release()
+
+
+def close_manager_view():
+    global MANAGER_WINDOW
+    was_open = MANAGER_WINDOW is not None
+    release_manager_draft()
+    MANAGER_WINDOW = None
+    if was_open:
+        redraw()
 
 
 def open_manager_window(wm):
-    global MANAGER_WINDOW,HANDLER,ACTIVE_UI
-    from ..tools.asset_browser_operators import get_process_window_handles,resize_window,set_window_title
-    handles=set(get_process_window_handles())
-    existing={w.as_pointer() for w in wm.windows}
-    # A temporary window shares scene changes with its parent. A separate
-    # main window lets the empty UI preview leave the building scene intact.
-    bpy.ops.wm.window_new_main()
-    window=next(w for w in wm.windows if w.as_pointer() not in existing)
-    MANAGER_WINDOW=window
-    preview=bpy.data.scenes.new('BBE Ship Management Preview')
-    source_scene = SESSION.get('source_scene') if SESSION else None
-    if source_scene:
-        preview['bbe_ship_management_source_scene'] = source_scene.name
-    window.scene=preview
-    SESSION['preview_scene']=preview
-    attempts={'n':0,'maximized':False}
-    def start():
-        attempts['n']+=1
-        if not any(w==window for w in wm.windows):return None
-        try:
-            for hwnd in set(get_process_window_handles())-handles:
-                resize_window(hwnd,1660,910);set_window_title(hwnd,'Ship Management (Beta)')
-            area=max((a for a in window.screen.areas if a.type=='VIEW_3D'),key=lambda a:a.width*a.height)
-            region=next(r for r in area.regions if r.type=='WINDOW')
-            if not attempts['maximized']:
-                with bpy.context.temp_override(window=window,area=area,region=region):bpy.ops.screen.screen_full_area()
-                attempts['maximized']=True
-            area=max((a for a in window.screen.areas if a.type=='VIEW_3D'),key=lambda a:a.width*a.height)
-            region=next(r for r in area.regions if r.type=='WINDOW')
-            with bpy.context.temp_override(window=window,area=area,region=region):bpy.ops.bbe.ship_management_window('INVOKE_DEFAULT')
-            return None
-        except (ReferenceError,RuntimeError,ValueError,StopIteration):
-            return .05 if attempts['n']<40 else None
-    def monitor():
-        global SESSION,HANDLER,ACTIVE_UI,MANAGER_WINDOW
-        if any(w==window for w in wm.windows):return .25
-        restore_source_window(SESSION)
-        if HANDLER:bpy.types.SpaceView3D.draw_handler_remove(HANDLER,'WINDOW')
-        HANDLER=None;ACTIVE_UI=None;MANAGER_WINDOW=None
-        preview=SESSION.get('preview_scene') if SESSION else None
-        if preview and preview.name in bpy.data.scenes and preview.users==0:
-            bpy.data.scenes.remove(preview)
-        if SESSION:SESSION['preview_scene']=None
-        if SESSION and SESSION.get('dirty'):
-            SESSION['busy']=True
-            try:
-                source=SOURCE_WINDOW
-                area=next(a for a in source.screen.areas if a.type=='VIEW_3D')
-                region=next(r for r in area.regions if r.type=='WINDOW')
-                with bpy.context.temp_override(window=source,area=area,region=region):bpy.ops.bbe.ship_lost('INVOKE_DEFAULT')
-            except (ReferenceError,RuntimeError,StopIteration):
-                SESSION['busy']=False
-        else:SESSION=None
-        return None
-    bpy.app.timers.register(start,first_interval=.05)
-    bpy.app.timers.register(monitor,first_interval=.25)
+    global MANAGER_WINDOW
+    window = SOURCE_WINDOW or bpy.context.window
+    area = bpy.context.area
+    if not area or area.type != 'VIEW_3D' or area not in list(window.screen.areas):
+        area = next((a for a in window.screen.areas if a.type == 'VIEW_3D'), None)
+    if area is None:
+        raise ValueError('Open Equipment/Ship Manager from a 3D viewport')
+    region = next(r for r in area.regions if r.type == 'WINDOW')
+    MANAGER_WINDOW = window
+    try:
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            result = bpy.ops.bbe.ship_management_window('INVOKE_DEFAULT')
+        if result != {'RUNNING_MODAL'}:
+            raise ValueError('Unable to open Equipment/Ship Manager in this viewport')
+    except Exception:
+        close_manager_view()
+        raise
+
+
+def create_session(base, context):
+    data = context.scene.nms_save_data
+    selected = data.get_current_base_identifiers()
+    root = base['root']
+    contexts = core.contexts(root)
+    if not contexts:
+        raise ValueError('This save has no player inventory.')
+    ctx = getattr(selected, 'save_context', None)
+    if ctx not in contexts:
+        ctx = base.get('context') if base.get('context') in contexts else contexts[0]
+    session = dict(base, context=ctx, index=0, container='Inventory_TechOnly', selected=(0,0),
+                   dirty=False, busy=False, error='', repairs=[], source_scene=context.scene)
+    refresh_status(session)
+    if ctx in session['fleet_errors']:
+        return session
+    ships = core.ships(root, ctx)
+    index = getattr(selected, 'user_data', None) if data.nms_base_type == BaseType.CORVETTE else None
+    if type(index) is not int or not 0 <= index < len(ships) or not core.occupied(ships[index]):
+        index = core.get(core.player(root, ctx), 'PrimaryShip', 0)
+    if type(index) is not int or not 0 <= index < len(ships) or not core.occupied(ships[index]):
+        index = next((i for i, ship in enumerate(ships) if core.occupied(ship)), 0)
+    session['index'] = index
+    return session
 
 
 class BBE_OT_ship_management(bpy.types.Operator):
-    bl_idname='bbe.ship_management';bl_label='Ship Management (Beta)'
-    bl_description='Open ship slots, technology and cargo for the selected Corvette save'
+    bl_idname='bbe.ship_management';bl_label='Equipment/Ship Manager'
+    bl_description='Open the selected save’s ships, exosuit and multi-tools'
     @classmethod
     def poll(cls,context):
         data=getattr(context.scene,'nms_save_data',None)
-        return bool(data and data.nms_base_type==BaseType.CORVETTE and data.get_current_slot_data())
+        return bool(data and data.get_current_slot_data())
     def invoke(self,context,event):
-        global SESSION,SOURCE_WINDOW
-        if SESSION:
-            self.report({'WARNING'},'Ship Management is already open');return {'CANCELLED'}
+        from . import equipment_manager
         try:
-            data=context.scene.nms_save_data
-            if data.nms_base_type!=BaseType.CORVETTE:raise ValueError('Choose the Corvette tab first')
-            slot=data.get_current_slot_data()
-            if not slot:raise ValueError('Select an account and save slot first')
-            links=list(dict.fromkeys(p for p in slot['saves'] if p and Path(p).exists()))
-            root,hashes,source=ship_files.read(links)
-            issues=core.inspect_links(root)
-            selected=data.get_current_base_identifiers()
-            ctx=getattr(selected,'save_context',None)
-            if ctx not in issues:ctx=next(iter(issues))
-            owned=core.ships(root,ctx);index=getattr(selected,'user_data',None)
-            if type(index) is not int or not 0<=index<12 or not core.occupied(owned[index]):
-                index=core.get(core.player(root,ctx),'PrimaryShip',0)
-            if type(index) is not int or not 0<=index<12 or not core.occupied(owned[index]):
-                index=next((i for i,ship in enumerate(owned) if core.occupied(ship)),0)
-            SESSION=dict(root=root,original=copy.deepcopy(root),hashes=hashes,source=source,links=links,context=ctx,index=index,container='Inventory_TechOnly',selected=(0,0),busy=False,error='',link_issues=issues,repairs=[])
-            refresh_status(SESSION)
-            SOURCE_WINDOW=context.window;SESSION['source_scene']=context.scene
-            open_manager_window(context.window_manager)
+            equipment_manager.open_manager(context, 'SHIPS')
             return {'FINISHED'}
         except Exception as exc:
-            SESSION=None;report_error(self, {'ERROR'},str(exc));return {'CANCELLED'}
+            report_error(self, {'ERROR'},str(exc));return {'CANCELLED'}
 
 
-CLASSES=(BBE_PG_ship_catalog_item,BBE_PG_ship_catalog,BBE_UL_ship_catalog,BBE_PG_ship_keep,BBE_UL_ship_keep,BBE_PG_ship_stat,BBE_OT_ship_class,BBE_OT_ship_stats,BBE_OT_ship_add,BBE_OT_ship_item,BBE_OT_ship_insert,BBE_OT_ship_replace_file,BBE_OT_ship_replace_review,BBE_OT_ship_save,BBE_OT_ship_link_status,BBE_OT_ship_duplicate,BBE_OT_ship_move_hyperslot,BBE_OT_ship_discard,BBE_OT_ship_lost,BBE_OT_ship_management_window,BBE_OT_ship_management)
+CLASSES=(BBE_PG_ship_catalog_item,BBE_PG_ship_catalog,BBE_UL_ship_catalog,BBE_PG_ship_keep,BBE_UL_ship_keep,BBE_OT_ship_class,BBE_OT_ship_stats,BBE_OT_ship_add,BBE_OT_ship_item,BBE_OT_ship_insert,BBE_OT_ship_replace_file,BBE_OT_ship_replace_review,BBE_OT_ship_save,BBE_OT_ship_link_status,BBE_OT_ship_duplicate,BBE_OT_ship_move_hyperslot,BBE_OT_ship_discard,BBE_OT_ship_management_window,BBE_OT_ship_management)
 CLASSES+=(BBE_OT_ship_copy_technology,BBE_OT_ship_paste_technology,BBE_OT_ship_technology_details)
 
 def register():
     for cls in CLASSES:bpy.utils.register_class(cls)
     bpy.types.WindowManager.bbe_ship_catalog=bpy.props.PointerProperty(type=BBE_PG_ship_catalog)
+    bpy.app.handlers.load_pre.append(release_before_load)
     bpy.app.handlers.load_post.append(repair_after_load)
     bpy.app.timers.register(repair_orphaned_preview_windows, first_interval=.1)
 
 def unregister():
-    global SESSION,HANDLER,ATLAS
-    if HANDLER:bpy.types.SpaceView3D.draw_handler_remove(HANDLER,'WINDOW')
-    SESSION=HANDLER=ATLAS=None
+    close_manager_view()
+    if release_before_load in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.remove(release_before_load)
     if repair_after_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(repair_after_load)
     if bpy.app.timers.is_registered(repair_orphaned_preview_windows):

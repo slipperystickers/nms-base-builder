@@ -3,11 +3,12 @@ import os
 import json
 import time
 import mathutils
+import numpy as np
 import math
 from pathlib import Path
 from . import builder, preset, hd_library, simple_library
 from .part import Part
-from .utils import blend_utils, material, materials_v2, collection_utils, mirror_pivot
+from .utils import blend_utils, material, materials_v2, collection_utils, mirror_pivot, curve_pivot
 from .utils import variant_map
 from .part_overrides import parts_override
 from .part_overrides.fossil_models import BASE_IDS as FOSSIL_BASE_IDS, resolve_model_id
@@ -130,9 +131,14 @@ def _deserialise_from_data(data, progress):
 
     # High res meshes, keyed by object id. Shared by every placement.
     unique_meshes = {}
-    # Fbx fallback objects and their per (object id, user data) mesh copies.
-    unique_objects = {}
-    unique_materials = {}
+    # One painted template per (object id, user data), scoped to this import.
+    proxy_templates = {}
+    proxy_meshes = {}
+    # On a fresh ordinary build there are no prior endpoints or presets to
+    # repair. Companion builders and special parts retain the full rig pass.
+    ordinary = (type(BUILDER) is builder.Builder and not bpy.context.scene.objects
+                and not data.get("Presets"))
+    last_placements = {}
     # (object, user data) pairs to colour in one pass at the end.
     to_colour = []
     order = 0
@@ -166,7 +172,7 @@ def _deserialise_from_data(data, progress):
                 override = classes_dict.get(key)
                 if override is None or getattr(override, "HIGH_RES_COMPATIBLE", False):
                     progress.batch(index, len(model_ids), .06, .40, 'Loading simple models')
-                    load_proxy_mesh(key)
+                    proxy_meshes[key] = load_proxy_mesh(key)
             placement_start = .40
         for order, part_data in enumerate(objects_data):
             if order % 16 == 0:
@@ -178,6 +184,9 @@ def _deserialise_from_data(data, progress):
             object_id = raw_object_id.replace("^", "")
             user_data = part_data.get(Part.PROP_USER_DATA, 0)
 
+            if ordinary and (object_id in classes_dict or object_id in cable_connections.KINDS
+                             or object_id == 'BASE_BUBPIPE'):
+                ordinary = False
             # use override classes only when needed, these are left untouched
             if object_id in classes_dict and not getattr(classes_dict[object_id], "HIGH_RES_COMPATIBLE", False):
                 use_class = classes_dict[object_id]
@@ -199,12 +208,14 @@ def _deserialise_from_data(data, progress):
                 link_object(bpy_object)
                 to_colour.append((bpy_object, user_data))
             else:
+                if object_id not in proxy_meshes:
+                    proxy_meshes[object_id] = load_proxy_mesh(object_id)
                 bpy_object = build_fbx_part(
                     object_id,
                     user_data,
                     import_collection,
-                    unique_objects,
-                    unique_materials,
+                    proxy_templates,
+                    proxy_meshes[object_id],
                 )
                 if bpy_object is None:
                     continue
@@ -221,6 +232,8 @@ def _deserialise_from_data(data, progress):
 
             # provide order
             bpy_object[Part.PROP_ORDER] = order
+            if ordinary:
+                last_placements[object_id] = bpy_object
 
         progress.batch(total, total, placement_start, .87, 'Models')
         progress.update(.89, 'Applying materials')
@@ -235,6 +248,14 @@ def _deserialise_from_data(data, progress):
         # include import collection to outliner and update view layer
         collection_utils.set_collection_visibility(import_collection.name, visible=True)
         bpy.context.view_layer.update()
+
+    if ordinary:
+        # restore_params already assigned SnapID. Preserve build_rigs' last
+        # placement cache without sorting the build or forcing more updates.
+        for object_id, obj in last_placements.items():
+            BUILDER.add_to_part_cache(object_id, obj)
+        progress.update(1.0, 'Import complete')
+        return
 
     # A native BASE_BUBPIPE is one placement node. Its visible straight or
     # elbow is chosen by the connected nodes, not by a different save ID.
@@ -477,6 +498,7 @@ def refresh_forsaken_proxies(scene):
     """Replace known flat-shaded display caches, retaining part transforms/data."""
     detailed = getattr(scene, 'bbe_detailed_proxies', True)
     coloured = []
+    pivot_cache = {}
     for obj in list(scene.objects):
         pid = obj.get('ObjectID')
         if (obj.type != 'MESH' or pid not in FORSAKEN_PARTS
@@ -484,16 +506,17 @@ def refresh_forsaken_proxies(scene):
                     not str(obj.data.get(PROXY_PLACEMENT_TAG, '')).startswith(pid + '/'))):
             continue
         old = obj.data
+        centered = curve_pivot.CURVE_OFFSET in old
         mesh = load_high_res_mesh(pid) if detailed else None
         if mesh is not None:
-            obj.data = mesh
+            curve_pivot.assign_mesh(obj, mesh, pivot_cache)
             coloured.append((obj, obj.get('UserData', Part.DEFAULT_USER_DATA)))
         elif (not detailed and (
                 (pid in NEW_COCKPITS and old.get('bbe_forsaken_revision') != COCKPIT_BASE_REVISION)
                 or (pid == 'GRAV_WALL' and old.get(MESH_REVISION_TAG) != MESH_REVISIONS[pid]))):
-            apply_proxy_mesh(obj, pid, obj.get('UserData', Part.DEFAULT_USER_DATA))
-        if obj.data != old:
-            if old.users == 0:
+            apply_proxy_mesh(obj, pid, obj.get('UserData', Part.DEFAULT_USER_DATA), cache=pivot_cache)
+        if centered or obj.data != old:
+            if not centered and old.users == 0:
                 bpy.data.meshes.remove(old)
     if coloured:
         materials_v2.apply_many(coloured)
@@ -506,10 +529,11 @@ def refresh_forsaken_proxies(scene):
                 or obj.data.get(MESH_REVISION_TAG) == MESH_REVISIONS[pid]):
             continue
         old = obj.data
+        centered = curve_pivot.CURVE_OFFSET in old
         mesh = load_high_res_mesh(pid)
         if mesh is not None:
-            obj.data = mesh
-            if old.users == 0:
+            curve_pivot.assign_mesh(obj, mesh, pivot_cache)
+            if not centered and old.users == 0:
                 bpy.data.meshes.remove(old)
 
 
@@ -519,10 +543,12 @@ def refresh_toycore_proxies(scene):
     revised = MESH_REVISIONS['BASE_TOYCORE']
     coloured = []
     changed = 0
+    pivot_cache = {}
     for obj in scene.objects:
         if obj.type != 'MESH' or obj.get('ObjectID') != 'BASE_TOYCORE':
             continue
         old = obj.data
+        centered = curve_pivot.CURVE_OFFSET in old
         is_hd = old.get(MESH_TAG) == 'BASE_TOYCORE'
         is_proxy = (old.get(PROXY_MESH_TAG) == 'BASE_TOYCORE' or
                     str(old.get(PROXY_PLACEMENT_TAG, '')).startswith('BASE_TOYCORE/'))
@@ -535,14 +561,14 @@ def refresh_toycore_proxies(scene):
             mesh = load_high_res_mesh('BASE_TOYCORE')
             if mesh is None:
                 continue
-            obj.data = mesh
+            curve_pivot.assign_mesh(obj, mesh, pivot_cache)
             coloured.append((obj, obj.get('UserData', Part.DEFAULT_USER_DATA)))
         elif not apply_proxy_mesh(obj, 'BASE_TOYCORE',
-                                  obj.get('UserData', Part.DEFAULT_USER_DATA)):
+                                  obj.get('UserData', Part.DEFAULT_USER_DATA), cache=pivot_cache):
             continue
-        if obj.data != old:
+        if centered or obj.data != old:
             changed += 1
-            if old.users == 0:
+            if not centered and old.users == 0:
                 bpy.data.meshes.remove(old)
     if coloured:
         materials_v2.apply_many(coloured)
@@ -555,6 +581,7 @@ def refresh_bytebeat_proxies(scene):
         return 0
     from . import cable_connections
     to_colour = []
+    pivot_cache = {}
     for obj in scene.objects:
         pid = obj.get('ObjectID')
         if obj.type != 'MESH' or pid not in BYTEBEAT_PARTS:
@@ -566,7 +593,7 @@ def refresh_bytebeat_proxies(scene):
             continue
         mesh = load_high_res_mesh(pid)
         if mesh is not None:
-            obj.data = mesh
+            curve_pivot.assign_mesh(obj, mesh, pivot_cache)
             to_colour.append((obj, obj.get('UserData', Part.DEFAULT_USER_DATA)))
     if to_colour:
         materials_v2.apply_many(to_colour)
@@ -709,10 +736,73 @@ def _relink_mesh_textures(mesh):
     return True
 
 
+# A mesh name and part ID survive Blender's Set Origin / Apply Location.
+# Store a few original vertex coordinates so a translated shared mesh cannot
+# subsequently be handed out as the local-space geometry for NEW placements.
+_HD_FRAME = 'bbe_hd_local_frame_v1'
+
+
+def _local_frame(mesh):
+    count = len(mesh.vertices)
+    frame = [float(count), float(len(mesh.polygons))]
+    if count:
+        for index in (0, count // 3, 2 * count // 3, count - 1):
+            frame.extend(mesh.vertices[index].co)
+    return frame
+
+
+def _mesh_values(collection, property_name, width, dtype):
+    values = np.empty(len(collection) * width, dtype=dtype)
+    collection.foreach_get(property_name, values)
+    return values
+
+
+def _same_local_geometry(a, b):
+    if _local_frame(a) != _local_frame(b):
+        return False
+    return np.array_equal(_mesh_values(a.vertices, 'co', 3, np.float32),
+                          _mesh_values(b.vertices, 'co', 3, np.float32)) and _same_topology(a, b)
+
+
+def _same_topology(a, b):
+    for attr, key, width in (('loops', 'vertex_index', 1), ('edges', 'vertices', 2),
+                             ('polygons', 'loop_start', 1), ('polygons', 'loop_total', 1)):
+        if not np.array_equal(_mesh_values(getattr(a, attr), key, width, np.int32),
+                              _mesh_values(getattr(b, attr), key, width, np.int32)):
+            return False
+    return True
+
+
+def translated_hd_replacement(mesh, object_id, *, asset_index=None):
+    """Return native geometry only for a verified translation of a shared HD asset."""
+    cache_name = MESH_PREFIX + object_id
+    if (mesh is None or mesh.get(MESH_TAG) != object_id or not mesh.vertices
+            or mesh.shape_keys or curve_pivot.CURVE_OFFSET in mesh
+            or not (mesh.name == cache_name or mesh.name.startswith(cache_name + '_legacy'))):
+        return None
+    canonical = load_high_res_mesh(object_id, asset_index, force=True)
+    if (canonical is None or canonical == mesh or _HD_FRAME not in canonical
+            or len(mesh.vertices) != len(canonical.vertices)
+            or len(mesh.edges) != len(canonical.edges)
+            or len(mesh.loops) != len(canonical.loops)
+            or len(mesh.polygons) != len(canonical.polygons)):
+        return None
+    coords = _mesh_values(mesh.vertices, 'co', 3, np.float32).reshape(-1, 3)
+    native = _mesh_values(canonical.vertices, 'co', 3, np.float32).reshape(-1, 3)
+    # Allow the rounding incurred by writing the translated floats to a .blend.
+    offset = coords[0].astype(np.float64) - native[0]
+    precision = np.maximum(np.abs(np.spacing(coords)), 1e-6)
+    if (not np.isfinite(offset).all() or np.max(np.abs(offset)) <= 1e-5
+            or not np.all(np.abs((native.astype(np.float64) + offset) - coords) <= 2 * precision)):
+        return None
+    return canonical if _same_topology(mesh, canonical) else None
+
+
 def load_high_res_mesh(object_id, asset_index=None, *, force=False):
     if not force and not getattr(bpy.context.scene, "bbe_detailed_proxies", True):
         return None
     protected = object_id in FORSAKEN_PARTS | CORRECTED_LEGACY_PARTS | REPAIRED_VISUAL_PARTS | HOLIDAY_PARTS
+    source_key = None
     if protected:
         if asset_index is None:
             asset_index = get_asset_index()
@@ -720,42 +810,119 @@ def load_high_res_mesh(object_id, asset_index=None, *, force=False):
         if not source_path:
             return None
         source_key = str(Path(source_path).resolve())
-    # the cache lives in bpy.data rather than in a module level dict, so it
-    # survives a new file, a module reload and a scene the user already saved
     mesh_name = MESH_PREFIX + object_id
     cached = bpy.data.meshes.get(mesh_name)
     revision = MESH_REVISIONS.get(object_id)
     if object_id in {'SET_CLASS_A', 'SET_CLASS_B', 'SET_CLASS_S'} and hd_library.scenes_root() is None:
         revision += '-base'
-    if cached is not None and cached.get(MESH_TAG) == object_id:
-        if (not protected or cached.get(MESH_SOURCE_TAG) == source_key) and (revision is None or cached.get(MESH_REVISION_TAG) == revision) and (
-                not mirror_pivot.has_pivot(object_id) or
-                cached.get(mirror_pivot.MESH_TAG) == object_id):
+
+    legacy = None
+    if (cached is not None and cached.get(MESH_TAG) == object_id
+            and curve_pivot.CURVE_OFFSET not in cached
+            and (not protected or cached.get(MESH_SOURCE_TAG) == source_key)
+            and (revision is None or cached.get(MESH_REVISION_TAG) == revision)
+            and (not mirror_pivot.has_pivot(object_id) or cached.get(mirror_pivot.MESH_TAG) == object_id)):
+        stamp = cached.get(_HD_FRAME)
+        if stamp is not None and list(stamp) == _local_frame(cached):
             correct_hd_display(cached, object_id)
             return cached if _relink_mesh_textures(cached) else None
-        cached.name = mesh_name + "_legacy"
+        if stamp is None:
+            legacy = cached
 
     if asset_index is None:
         asset_index = get_asset_index()
+    # A verification append uses the same active Blender database as normal
+    # imports. Keep only the dependencies that existed before this operation.
+    existing_shaders = _shader_datablocks() if legacy is not None else None
+    # Reserve the canonical name while keeping every existing user of the old
+    # mesh intact. Older projects without a local HD pack can still use their
+    # embedded, unverified data, but it cannot authorize a bend repair.
+    if cached is not None:
+        cached.name = mesh_name + "_legacy"
+    try:
+        mesh, verified = _read_high_res_mesh(object_id, asset_index, source_key, revision, force)
+    finally:
+        if cached is not None and bpy.data.meshes.get(mesh_name) is None:
+            cached.name = mesh_name
+    if mesh is None:
+        if legacy is not None and bpy.data.meshes.get(mesh_name) == legacy:
+            correct_hd_display(legacy, object_id)
+            return legacy if _relink_mesh_textures(legacy) else None
+        return None
 
+    if not verified:
+        return mesh if _relink_mesh_textures(mesh) else None
+
+    frame = _local_frame(mesh)
+    # Verify unmarked embedded assets once against the actual installed pack.
+    # Reuse healthy data and its existing shaders, even across file reloads.
+    if legacy is not None and not mesh.users and _same_local_geometry(legacy, mesh):
+        _discard_verification_mesh(mesh, existing_shaders)
+        legacy.name = mesh_name
+        mesh = legacy
+        correct_hd_display(mesh, object_id)
+    mesh[_HD_FRAME] = frame
+    return mesh if _relink_mesh_textures(mesh) else None
+
+
+def _shader_datablocks():
+    return set(bpy.data.materials) | set(bpy.data.node_groups) | set(bpy.data.images) | set(bpy.data.textures)
+
+
+def _discard_verification_mesh(mesh, existing_shaders):
+    # The append may have copied the asset's materials, shader groups and
+    # textures. Remove only newly created dependencies that are now unused.
+    # Do not touch pre-existing orphans, including the user's spare materials.
+    new_shaders = _shader_datablocks() - existing_shaders
+    bpy.data.meshes.remove(mesh)
+    while new_shaders:
+        unused = {block for block in new_shaders if block.users == int(block.use_fake_user)}
+        if not unused:
+            break
+        new_shaders.difference_update(unused)
+        bpy.data.batch_remove(unused)
+
+
+def _read_high_res_mesh(object_id, asset_index, source_key, revision, force):
     # A reproducible variant is built out of the mesh it is a variant of rather
     # than out of its own asset - most of the corvette variants ship the wrong
     # mesh, and the transform in objects_map.json is measured, so this is the
     # more trustworthy of the two. See utils/variant_map.py.
     if REBUILD_VARIANTS:
-        mesh = rebuild_variant_mesh(object_id, asset_index)
+        mesh = rebuild_variant_mesh(object_id, asset_index, force=force)
         if mesh is not None:
-            if protected:
+            if source_key is not None:
                 mesh[MESH_SOURCE_TAG] = source_key
-            return mesh
+            # A variant copied from an offline, unverified embedded root
+            # is displayable but cannot certify the native frame for a repair.
+            return mesh, _HD_FRAME in mesh
 
     blend_path = asset_index.get(object_id)
     if blend_path is None:
-        return None
+        return None, False
 
+    mesh = _append_hd_geometry(blend_path, object_id)
+    if mesh is None:
+        return None, False
+    mesh.name = MESH_PREFIX + object_id
+    mesh[MESH_TAG] = object_id
+    if source_key is not None:
+        mesh[MESH_SOURCE_TAG] = source_key
+    if revision is not None:
+        mesh[MESH_REVISION_TAG] = revision
+    # The append brought this asset's own copies of its textures and of the
+    # colourise node group with it. A caller inside a deferred block is not
+    # going to call the collapse itself, so tell it there is now something to
+    # collapse - see materials_v2.note_appended_data.
+    materials_v2.note_appended_data(mesh)
+    correct_hd_display(mesh, object_id)
+    return mesh, True
+
+
+def _append_hd_geometry(blend_path, object_id):
     # every library file holds exactly one mesh object. We only want its mesh -
     # the object datablock is thrown away and each placement gets a fresh one
-    with bpy.data.libraries.load(blend_path, link=False) as (source, target):
+    with bpy.data.libraries.load(str(blend_path), link=False) as (source, target):
         target.objects = list(source.objects)
 
     mesh = None
@@ -769,22 +936,10 @@ def load_high_res_mesh(object_id, asset_index=None, *, force=False):
     if mesh is None:
         return None
 
-    mesh.name = mesh_name
     mirror_pivot.normalize_mesh(mesh, object_id)
-    mesh[MESH_TAG] = object_id
-    if protected:
-        mesh[MESH_SOURCE_TAG] = source_key
-    if revision is not None:
-        mesh[MESH_REVISION_TAG] = revision
     if CLEAN_DUPLICATE_FACES and mesh.get('bbe_duplicate_faces_prepared') != 1:
         blend_utils.remove_duplicate_faces(mesh)
-    # The append brought this asset's own copies of its textures and of the
-    # colourise node group with it. A caller inside a deferred block is not
-    # going to call the collapse itself, so tell it there is now something to
-    # collapse - see materials_v2.note_appended_data.
-    materials_v2.note_appended_data(mesh)
-    correct_hd_display(mesh, object_id)
-    return mesh if _relink_mesh_textures(mesh) else None
+    return mesh
 
 
 def load_trade_terminal_wall_mesh():
@@ -802,7 +957,7 @@ def use_trade_terminal_wall_model(obj):
     mesh = load_trade_terminal_wall_mesh()
     if mesh is None:
         return False
-    obj.data = mesh
+    curve_pivot.assign_mesh(obj, mesh)
     obj['bbe_trade_terminal_wall_model'] = True
     return True
 
@@ -821,7 +976,7 @@ REBUILD_VARIANTS = True
 CLEAN_DUPLICATE_FACES = True
 
 
-def rebuild_variant_mesh(object_id, asset_index=None):
+def rebuild_variant_mesh(object_id, asset_index=None, *, force=False):
     """Build a variant's mesh by transforming the mesh of its root part.
 
     Only reproducible variants come back with anything - for everything else
@@ -848,7 +1003,7 @@ def rebuild_variant_mesh(object_id, asset_index=None):
     if root_id == object_id:
         return None
 
-    root_mesh = load_high_res_mesh(root_id, asset_index)
+    root_mesh = load_high_res_mesh(root_id, asset_index, force=force)
     if root_mesh is None:
         return None
 
@@ -909,6 +1064,9 @@ PROXY_MESH_TAG = "nms_proxy_id"
 # scene switched back to high res leaves all of these with no users, and
 # without this every switch back down would copy a whole fresh set.
 PROXY_PLACEMENT_TAG = "nms_proxy_placement"
+# Only temporary copies made by a bulk import. The canonical proxy and
+# quality-switch caches have separate lifetimes and must survive New.
+IMPORT_MESH_TAG = "bbe_import_proxy"
 
 
 def proxy_revision(object_id):
@@ -1064,7 +1222,7 @@ def _find_proxy_placement_mesh(key):
     return None
 
 
-def apply_proxy_mesh(bpy_object, object_id, user_data, cache=None):
+def apply_proxy_mesh(bpy_object, object_id, user_data, cache=None, *, preserve_pivot=True):
     """Point an existing object at the fbx proxy mesh for one (id, UserData).
 
     A proxy carries its colour in a flat material in slot 0, so unlike a high
@@ -1098,7 +1256,10 @@ def apply_proxy_mesh(bpy_object, object_id, user_data, cache=None):
 
     if entry is not None:
         mesh, carried, colour = entry
-        bpy_object.data = mesh
+        if preserve_pivot:
+            curve_pivot.assign_mesh(bpy_object, mesh, cache)
+        else:
+            bpy_object.data = mesh
         # the palette properties drive the high res colourise node group and
         # mean nothing to a flat material, so an object that keeps them reads
         # as half converted to anything that inspects it afterwards
@@ -1125,10 +1286,18 @@ def apply_proxy_mesh(bpy_object, object_id, user_data, cache=None):
             del mesh[PROXY_MESH_TAG]
         mesh[PROXY_PLACEMENT_TAG] = "%s/%s" % key
 
+    # Paint the canonical proxy before cutting a centered variant. Placements
+    # with either origin can then share the same (ObjectID, UserData) entry.
+    previous = bpy_object.data
+    centered = preserve_pivot and curve_pivot.CURVE_OFFSET in previous
     bpy_object.data = mesh
-    materials_v2.clear(bpy_object)
-    # paints slot 0 of the copy, and writes UserData and the readable labels
-    material.restore_material(bpy_object, key[1])
+    try:
+        materials_v2.clear(bpy_object)
+        material.restore_material(bpy_object, key[1])
+    finally:
+        if centered:
+            bpy_object.data = previous
+            curve_pivot.assign_mesh(bpy_object, mesh, cache)
 
     if cache is not None:
         cache[key] = (
@@ -1226,39 +1395,41 @@ def new_merge_source(object_id, user_data, high_res=True, proxy_cache=None, mess
 # models/, 1921 are served from models-high-res).
 # these still colour by swapping a flat material in, so objects can only share a
 # mesh when their ObjectID AND UserData match
-def build_fbx_part(
-    object_id, user_data, import_collection, unique_objects, unique_materials
-):
-    material_key = (object_id, user_data)
+def build_fbx_part(object_id, user_data, import_collection, templates, base_mesh):
+    key = (object_id, user_data)
+    if key in templates:
+        # Copy the right colour and material metadata. Never inherit another
+        # placement's text, even when two signs share a paint value.
+        obj = templates[key].copy()
+        if Part.PROP_MESSAGE in obj:
+            del obj[Part.PROP_MESSAGE]
+        import_collection.objects.link(obj)
+        return obj
 
-    # import object from disk when visiting that object_id for first time
-    if object_id not in unique_objects:
-        bpy_object = improt_fbx_from_disk(object_id)
-        if bpy_object is None:
-            return None
-
-        collection_utils.move_object_into_collection(import_collection, bpy_object)
-        material.restore_material(bpy_object, user_data)
-
-        # store it in temp cache
-        unique_objects[object_id] = bpy_object
-        unique_materials[material_key] = bpy_object.data
-        return bpy_object
-
-    # if object is already visited, check if a same object with same userdata exists
-    # this is to avoid creating data block for each object with same object_ids
-    bpy_object = unique_objects[object_id].copy()
-    import_collection.objects.link(bpy_object)
-
-    # choose to either create new material or use existing one if it exists
-    if material_key in unique_materials:
-        bpy_object.data = unique_materials[material_key]
+    if base_mesh is not None:
+        mesh = base_mesh.copy()
+        mesh[IMPORT_MESH_TAG] = object_id
+        obj = bpy.data.objects.new(object_id, mesh)
+        import_collection.objects.link(obj)
+    elif object_id in templates:
+        # Missing-model placeholders and legacy FBX only need one disk load.
+        obj = templates[object_id].copy()
+        obj.data = obj.data.copy()
+        if Part.PROP_MESSAGE in obj:
+            del obj[Part.PROP_MESSAGE]
+        import_collection.objects.link(obj)
     else:
-        bpy_object.data = bpy_object.data.copy()
-        material.restore_material(bpy_object, user_data)
-        unique_materials[material_key] = bpy_object.data
-
-    return bpy_object
+        obj = improt_fbx_from_disk(object_id)
+        if obj is None:
+            return None
+        collection_utils.move_object_into_collection(import_collection, obj)
+        templates[object_id] = obj
+    if base_mesh is None and obj.type == 'MESH' and obj.data.users == 1 and not obj.data.library:
+        obj.data[IMPORT_MESH_TAG] = object_id
+    obj[Part.PROP_OBJECT_ID] = object_id
+    material.restore_material(obj, user_data)
+    templates[key] = obj
+    return obj
 
 
 def improt_fbx_from_disk(object_id):
@@ -1270,15 +1441,25 @@ def improt_fbx_from_disk(object_id):
         return native
     fbx_path = BUILDER.get_obj_path(object_id)
 
-    objects_before = set(bpy.data.objects)
     if fbx_path is None:
         from .save_editor import station_part_models
         native = station_part_models.load(object_id)
         if native is not None:
             return native
-        bpy.ops.mesh.primitive_cube_add()
-    else:
-        bpy.ops.import_scene.fbx(filepath=fbx_path)
+        # An operator makes the placeholder active and can leave a scene
+        # reference behind after New. Build the same two-unit cube directly.
+        import bmesh
+        bm = bmesh.new()
+        try:
+            bmesh.ops.create_cube(bm, size=2.0, calc_uvs=True)
+            mesh = bpy.data.meshes.new(object_id)
+            bm.to_mesh(mesh)
+            return bpy.data.objects.new(object_id, mesh)
+        finally:
+            bm.free()
+
+    objects_before = set(bpy.data.objects)
+    bpy.ops.import_scene.fbx(filepath=fbx_path)
     new_objects = list(set(bpy.data.objects) - objects_before)
 
     if not new_objects:

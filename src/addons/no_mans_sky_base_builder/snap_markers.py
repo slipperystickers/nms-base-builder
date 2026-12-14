@@ -59,7 +59,7 @@ def options(source, target):
     # Gizmo polling must stay read-only: constructing Part wrappers writes
     # SnapID and is forbidden inside Blender draw callbacks.
     from .part import Part
-    from .utils import materials_v2,mirror_pivot
+    from .utils import materials_v2,curve_pivot
     def group(obj):
         pid=obj.get('ObjectID')
         if pid=='BASE_BUBPIPE' and not materials_v2.is_high_res(obj):return 'BUBBLE_STRAIGHT_LEGACY'
@@ -68,8 +68,7 @@ def options(source, target):
     pairing=Part.SNAP_PAIR_DICTIONARY.get(b,{}).get(a)
     if not pairing:return []
     points=Part.SNAP_MATRIX_DICTIONARY[b].get('snap_points',{})
-    frame=target.matrix_world
-    if mirror_pivot.is_normalized(target):frame=frame@Matrix.Translation(mirror_pivot.pivot(target.get('ObjectID')))
+    frame=target.matrix_world @ Matrix.Translation(curve_pivot.native_local_offset(target))
     return [(key.strip(),frame@Matrix(points[key.strip()]['matrix']).translation)
             for key in pairing[0].split(',') if key.strip() in points]
 

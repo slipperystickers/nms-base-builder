@@ -16,6 +16,8 @@ TOPICS = {
         ('Draw on Surface', 'Use a short stroke as a highlighter to indicate direction. The tool creates a clean surface-following path. It does not trace every wobble of your stroke.'),
         ('Rotate and create', 'For a face or drawn path, drag the ring or diamond with the hand cursor. Type degrees while holding it, or use Rotate 90 degrees. Ctrl+Z undoes, Ctrl+Y redoes. Create Curves or Enter makes editable curves; Esc cancels. You can reopen the tool to create another curve.'),
         ('Edit and place parts', 'Select a curve or its linked object to reveal controls below. Diamonds move points; round tips shape bends. Smooth, Open / Close, Insert Point and Remove Point edit the curve. Use Duplicate Along Curve to arrange selected parts on it.'),
+        ('Adjust one copy', 'Use Edit Children, select just one copy and move it. It follows the nearest position along the guide and keeps its offset when you reshape the curve.'),
+        ('Hide or reconnect a guide', 'Use Hide curves beside Hide connectors to leave the parts visible. If you delete a guide or ungroup its copies, select a surviving loose part and choose Reconnect Curve. This requires a saved guide record.'),
     )),
     'COCKPIT': ('Swap Cockpit/Object order', (
         ('What changes', 'Choose Cockpits or an object type with duplicate Object IDs, then choose two named instances. Swap Order immediately exchanges their positions in the exported object list. Their physical positions, rotations, sizes and colors stay the same.'),
@@ -174,6 +176,16 @@ TOPICS.update({
     'SHAPES': ('Shapes and Shape Studio', (
         ('Create and edit a shape', 'Open Shapes, choose 2D shape or 3D shell, then click a thumbnail. In Shape Studio click the part ID to type an ID or pick a part from the viewport or asset browser. Select a generated part again to edit the shape.'),
         ('Control the surface', 'Use Outline or Fill for 2D shapes. For shells, Choose Faces controls which surfaces get pieces. Outside Face chooses which side of each piece faces outward. Adjust piece scale and Fill Gaps, then bend, pinch or twist the shape.'),
+        ('Choose a plane', 'In Deform, open Planes and pick a bend or pinch handle. XZ and YZ use the local axes of the shape. Both pinches in both directions. Return to Strength to change the amount.'),
+        ('Build with blanks', 'Shapes > Add Blank places a mesh at the cursor with zero game parts. Select one blank and use Dimensions to adjust width, depth, height and scale. Drag handles or click a value to type. Deform adds bends, pinch and twist. Home returns to the blank controls. You can still resize merged and sculpted blanks. Use G, R and S to position a blank or Shift+D to make another. Overlap joints for a continuous surface.'),
+        ('Sculpt a blank', 'Sculpt blank opens Blender brushes on one blank. Previous blank and Next blank switch between visible blanks. Return to BBE keeps your edits and brings back the Shape Studio controls. You can also return from the Shapes menu.'),
+        ('Merge and populate', 'Click Merge blanks to combine all visible blanks, or Shift-click specific blanks and merge the selection. Merge & Sculpt lets you brush across the joined surface. Restore inputs returns to the original blanks and discards later sculpt edits. Choose a part and Target pieces, then Populate shell to cover the exterior.'),
+        ('Smooth seams', 'Merging automatically rebuilds the joined surface for even brush strokes. For older merges, choose Return to BBE, then Smooth seams. This rebuilds the current sculpt and can soften fine details. Use Undo to go back. The BBE toolbar steps aside in Sculpt Mode to leave the brush controls visible.'),
+        ('Surface Grid', 'Select a shell, group or several parts. Choose Entire surface or Paint area. Brush to include panels, Ctrl to erase. Pin border keeps the rim still. Click Edit area to get the handles. Done converts the selection to an editable grid, replacing existing shape or group controls. Esc cancels.'),
+        ('Navigate the grid', 'Drag the middle mouse button to orbit, add Shift to pan, or scroll to zoom. With WASD Navigation enabled, hold right mouse to look and move with WASD or Q/E. Release to resume editing. F or Numpad . frames the painted area or the whole grid. Navigating during a stroke finishes that stroke. Undo still works.'),
+        ('Shape the surface', 'Drag a dot, press X, Y or Z during a drag to lock an axis, or hold Ctrl to move along the surface normal. Fewer and More change the handle count. Sculpt gives you brush controls. Select a grid piece and open Surface Grid to continue editing.'),
+        ('Bend Existing Parts', 'On a 2D shape, group or collection of flat parts, click a highlighted face for a rectangular grid. Drag points or use the purple lift handle. Binding replaces the original shape controls.'),
+        ('Control part count', 'Fill gaps adjusts individual sizes. Auto refine splits suitable panels where the surface bends or stretches, even on a mixed build. Drag to see the fitted pieces and the new count. Long pulls reach more neighbors. Turn Auto refine off to keep the original count.'),
         ('Place a second shape', 'Choose New Shape in the studio to reuse the current part. Choose the 3D cursor or align by point, edge or face, then follow the source and target prompts.'),
     )),
     'REPEAT': ('Repeat Along from a snap target', (
@@ -240,6 +252,7 @@ ADDITIONAL_STEPS = {
         ('Fit a filled outline', 'Choose a 2D shape and select Fill. Set the outside face of the part first. Increase Edge detail to refine corners and set Part limit to control the number of pieces.'),
         ('Preserve edges', 'For a faceted shell such as a pyramid, enable Preserve edges to keep pieces inside each face boundary. Adjust Piece scale with Fill Gaps enabled to refit the surface.'),
         ('Pick the outside face', 'Click Pick outside face, drag to rotate the part preview, then click the side that should face outward. Use Populate shell faces to choose which surfaces of the whole shape receive parts.'),
+        ('Restore deleted pieces', 'Select any remaining piece of a 3D shape. On Home or Pieces, click Repopulate shape to restore all deleted pieces with the current part, including pieces inside other objects. Faces turned off in Populate shell faces stay open. Use Ctrl+Z to undo.'),
         ('Edit the pieces', 'Select a generated part to reopen Shape Studio. Open Pieces to move or rotate the repeated parts together. Enable Use Blender Tools to work with your usual transform gizmo.'),
     ),
     'LOGIC': (

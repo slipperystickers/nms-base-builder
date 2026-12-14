@@ -1,8 +1,9 @@
 """Editable outlines and closed shells built from ordinary BBE parts."""
 from pathlib import Path
+from uuid import uuid4
 
 import bpy
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty, StringProperty
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty, StringProperty
 from mathutils import Euler, Matrix, Vector
 
 from . import shape_layout, shape_placement
@@ -12,7 +13,8 @@ INDEX = 'bbe_shape_slot'
 FRAME = 'bbe_shape_frame'
 HELPER = 'bbe_shape_helper'
 FIELDS = ('dimension','outline','shell','width','depth','height','detail','sides','fit','edge_detail','edge_quality','part_limit',
-          'flat','filled_2d','preserve_edges','tube_ratio','pole_taper','fill_gaps','twist','bend','pinch','part_id','paint','face','offset','turn','size')
+          'profile','profile_mode','profile_mirror_x','profile_mirror_y','profile_corner',
+          'flat','filled_2d','preserve_edges','tube_ratio','pole_taper','fill_gaps','twist','bend','bend_plane','pinch_axis','tip_offset','pinch','pinch_center','bend_center','twist_center','part_id','paint','face','offset','turn','size','tile_source')
 _requests = {}
 
 
@@ -48,6 +50,7 @@ def get_part_id(s):
 
 def set_part_id(s,value):
     value=value.strip().lstrip('^').upper()
+    s.tile_source=None
     if value!=get_part_id(s):
         s.paint=''
     if value:
@@ -66,7 +69,20 @@ def part_limit(s):
     return s.get('part_limit',min(shape_layout.MAX_PARTS,max(512,s.id_data.get('bbe_shape_count',0))))
 
 
+class BBE_PG_deform_point(bpy.types.PropertyGroup):
+    effect: EnumProperty(items=[('pinch','Pinch',''),('bend','Bend','')])
+    center: FloatProperty(default=50, min=1, max=99)
+    strength: FloatProperty(default=0)
+    plane: FloatProperty(name='Bend plane',subtype='ANGLE')
+    pinch_axis: IntProperty(default=0,min=0,max=2)
+    locked: BoolProperty(default=False)
+
+
 class BBE_PG_shape(bpy.types.PropertyGroup):
+    deform_points: CollectionProperty(type=BBE_PG_deform_point)
+    active_point: StringProperty(default='pinch')
+    plane_mode: BoolProperty(default=False)
+    pinch_axis: IntProperty(default=0,min=0,max=2)
     dimension: EnumProperty(name='Shape type', items=[('D2','2D shape','Build a filled shape or an outline'),('D3','3D shell','Cover the outside surface')],default='D3')
     outline: EnumProperty(name='Outline', items=preset_items(shape_layout.OUTLINES))
     shell: EnumProperty(name='Shell', items=preset_items(shape_layout.SHELLS))
@@ -74,6 +90,16 @@ class BBE_PG_shape(bpy.types.PropertyGroup):
     depth: FloatProperty(name='Depth', min=.05, soft_max=100, default=12, subtype='DISTANCE', unit='LENGTH')
     height: FloatProperty(name='Height', min=.05, soft_max=100, default=12, subtype='DISTANCE', unit='LENGTH')
     detail: IntProperty(name='Detail', description='Higher values use more, smaller pieces', min=1,max=16,soft_max=8,default=2)
+    profile_mode: EnumProperty(name='End shape', items=[
+        ('AUTO','Legacy','Preserve the outline of older shapes'),
+        ('ELLIPSE','Ellipse','Continuously curved sides with adjustable shoulders'),
+        ('CAPSULE','Capsule','Straight sides between rounded ends')], default='AUTO')
+    profile: FloatVectorProperty(name='Ellipse corners',size=4,min=0.,max=1.,default=(0.,)*4)
+    profile_mirror_x: BoolProperty(name='Mirror X',default=True)
+    profile_mirror_y: BoolProperty(name='Mirror Y',default=True)
+    layer_gap: FloatProperty(name='Layer gap (mm)', description='Minimum spacing between merged colour layers. Curved panels lift locally where their edges overlap', min=.05, max=20., default=.5, precision=2)
+    profile_layer: IntProperty(name='Ellipse layer',min=0,default=0)
+    profile_corner: IntProperty(name='Corner',min=0,max=3,default=0)
     edge_detail: IntProperty(name='Edge detail',description='Use smaller pieces along the silhouette of a filled 2D shape',min=0,max=5,default=2)
     edge_quality: FloatProperty(name='Edge detail',description='Refine the perimeter within the part limit. Release to rebuild',
         min=0,max=100,subtype='PERCENTAGE',precision=1,
@@ -83,7 +109,7 @@ class BBE_PG_shape(bpy.types.PropertyGroup):
     sides: IntProperty(name='Sides',min=3,max=128,default=7)
     pole_taper: FloatProperty(name='Pole taper',description='Use smaller fitted pieces and narrower rows near the poles',min=0,max=1,default=.80,subtype='FACTOR')
     tube_ratio: FloatProperty(name='Tube radius',min=.05,max=.48,default=.30,subtype='FACTOR')
-    fill_gaps: BoolProperty(name='Fill gaps',default=True,description='Refit the surface with more or fewer pieces when their size changes')
+    fill_gaps: BoolProperty(name='Fill gaps',default=True,description='Refit after resizing or turning pieces, or bending a cone')
     fit: BoolProperty(name='Fit pieces to outline or shell',description='Match each span using game-compatible uniform scale',default=True)
     filled_2d: BoolProperty(name='Fill', get=lambda s: new_shape_default(s,'filled_2d'),
         set=lambda s,v: s.__setitem__('filled_2d',v))
@@ -101,17 +127,24 @@ class BBE_PG_shape(bpy.types.PropertyGroup):
         ('PIECES','Pieces','Fine-tune all pieces in their own axes')])
     twist: FloatProperty(name='Twist',subtype='ANGLE',soft_min=-6.2832,soft_max=6.2832)
     bend: FloatProperty(name='Bend',subtype='ANGLE',min=-2.96706,max=2.96706)
+    bend_plane: FloatProperty(name='Bend plane',subtype='ANGLE')
+    tip_offset: FloatVectorProperty(name='Tip offset',subtype='TRANSLATION',unit='LENGTH')
     pinch: FloatProperty(name='Pinch',min=-1,max=.90,description='Narrow the middle; negative values widen it')
+    pinch_center: FloatProperty(name='Pinch center', description='Position along the local shape axis, from bottom to top', min=1, max=99, default=50, subtype='PERCENTAGE')
+    bend_center: FloatProperty(name='Bend center', description='Position along the local shape axis, from bottom to top', min=1, max=99, default=50, subtype='PERCENTAGE')
+    twist_center: FloatProperty(name='Twist center', description='Position along the local shape axis, from bottom to top', min=1, max=99, default=50, subtype='PERCENTAGE')
+    move_centers: BoolProperty(name='Move deform centers', default=False)
+    tile_source: PointerProperty(type=bpy.types.Object)
     piece_axes: EnumProperty(items=[('offset','Move','Local piece offset'),('turn','Rotate','Local piece rotation')])
-    studio_tab: EnumProperty(items=[('SHAPE','Shape','Dimensions and layout'),('DEFORM','Deform','Bend, twist and pinch'),('PARTS','Pieces','Part size and local transform'),('LAYOUT','Layout','Piece count, surface and fit'),('HOME','Home','Shape Studio overview'),('SCULPT','Sculpt','Brush the shell surface')],default='HOME')
+    studio_tab: EnumProperty(items=[('SHAPE','Shape','Dimensions and layout'),('DEFORM','Deform','Bend, twist and pinch'),('PARTS','Pieces','Part size and local transform'),('LAYOUT','Layout','Piece count, surface and fit'),('HOME','Home','Shape Studio overview'),('SCULPT','Sculpt','Brush the shell surface'),('PROFILE','Edit outline','Adjust the four corners of the ellipse')],default='HOME')
     sculpt_brush: EnumProperty(items=[(k,k.title(),'') for k in ('GRAB','PINCH','EXPAND','SHRINK','SMOOTH','DETAIL')],default='GRAB')
     sculpt_radius: FloatProperty(name='Radius',min=.05,soft_max=100,default=3,subtype='DISTANCE')
     sculpt_strength: FloatProperty(name='Strength',min=.01,max=1,default=.5,subtype='FACTOR')
     sculpt_count: IntProperty(name='Target pieces',description='Approximate number of evenly distributed tiles in the next preview',min=32,max=4096,default=320)
     sculpt_detail: EnumProperty(items=[('MORE','More pieces','Split painted pieces'),('FEWER','Fewer pieces','Combine neighbouring painted pieces')])
     parent_size: FloatProperty(name='Scale shape',min=.001,soft_max=5,
-        get=lambda s: s.id_data.scale.y if isinstance(s.id_data,bpy.types.Object) else 1.,
-        set=lambda s,v: setattr(s.id_data,'scale',(v,v,v)) if isinstance(s.id_data,bpy.types.Object) else None)
+        get=lambda s: abs(s.id_data.scale.y) if isinstance(s.id_data,bpy.types.Object) else 1.,
+        set=lambda s,v: setattr(s.id_data,'scale',tuple(-v if c<0 else v for c in s.id_data.scale)) if isinstance(s.id_data,bpy.types.Object) else None)
     pose: BoolProperty(name='Parent transform',default=False)
 
 
@@ -141,9 +174,14 @@ class BBE_OT_shape_preset(bpy.types.Operator):
 
 
 def set_preset(s,kind):
+    s.tip_offset=(0.,0.,0.)
     if kind in dict(shape_layout.OUTLINES):
         s.dimension='D2'
         s.outline=kind
+        s.profile=(0.,)*4
+        s.profile_mode='ELLIPSE' if kind=='ELLIPSE' else 'AUTO'
+        s.profile_corner=0
+        s.profile_mirror_x=s.profile_mirror_y=True
         if kind in {'CIRCLE','ELLIPSE'}:
             s.depth=s.width*(.65 if kind=='ELLIPSE' else 1)
     else:
@@ -182,7 +220,9 @@ class BBE_OT_start_shape(bpy.types.Operator):
         source=selected_root(context)
         # Copy only the asset and paint. Each preset keeps its own shape settings.
         set_preset(s,self.kind)
-        if source:use_id(s,source.bbe_shape.part_id,source.bbe_shape.paint)
+        if source:
+            use_id(s,source.bbe_shape.part_id,source.bbe_shape.paint)
+            s.tile_source=source.bbe_shape.tile_source
         try:
             root=build(context,new=True,placement=pose)
         except (ValueError,RuntimeError) as exc:
@@ -201,10 +241,12 @@ def use_id(s,part,paint=None):
     s.paint='' if paint is None else str(paint)
 
 
-def replace_part(context,root,part,paint=None):
+def replace_part(context,root,part,paint=None,*,tile=None):
     settings=root.bbe_shape if root else context.scene.bbe_shape
-    previous=(settings.part_id,settings.paint,'chosen_part' in settings)
+    from .shape_tiles import discard_unused
+    previous=(settings.part_id,settings.paint,'chosen_part' in settings,settings.tile_source)
     use_id(settings,part,paint)
+    settings.tile_source=tile
     if root:
         try:
             from .progress_ui import Activity
@@ -214,7 +256,10 @@ def replace_part(context,root,part,paint=None):
         except Exception:
             settings.part_id=previous[0] if previous[2] else ''
             settings.paint=previous[1]
+            settings.tile_source=previous[3]
+            discard_unused(tile)
             raise
+    discard_unused(previous[3])
 
 
 def pick_from_browser(context,part,is_preset,variants):
@@ -222,12 +267,14 @@ def pick_from_browser(context,part,is_preset,variants):
     request=_requests.get(pointer)
     if not request:return False
     if request['picked']:return True  # Ignore a second click until the gallery closes.
-    if is_preset or part.startswith('BBE_REF'):
+    if is_preset and request.get('blank'):
+        raise ValueError('Choose a single native part for this blank.')
+    if not is_preset and part.startswith('BBE_REF'):
         raise ValueError('Choose one native NMS part from the catalogue.')
-    if variants:return False
+    if variants and not is_preset:return False
     from .utils import dictionary
     from . import builder_v2
-    if part not in dictionary.get_nice_names_diictionary() and not builder_v2.BUILDER.get_obj_path(part):
+    if not is_preset and part not in dictionary.get_nice_names_diictionary() and not builder_v2.BUILDER.get_obj_path(part):
         raise ValueError('Choose a native NMS part.')
     request['picked']=True
     # Window destruction must happen outside the gallery's own event handler.
@@ -250,9 +297,9 @@ def pick_from_browser(context,part,is_preset,variants):
             if area not in tuple(window.screen.areas) or area.type!='VIEW_3D':return
             region=next(r for r in area.regions if r.type=='WINDOW')
             with bpy.context.temp_override(window=window,area=area,region=region):
-                if root is not None and (scene.objects.get(root.name)!=root or not root.get(ROOT)):return
+                if root is not None and (scene.objects.get(root.name)!=root or not root.get('bbe_shape_blank' if request.get('blank') else ROOT)):return
                 try:
-                    bpy.ops.bbe.apply_shape_pick('EXEC_DEFAULT',True,part=part,owner=root.name if root else '')
+                    bpy.ops.bbe.apply_shape_pick('EXEC_DEFAULT',True,part=part,prefab=is_preset,owner=root.name if root else '')
                 except RuntimeError as exc:
                     message=str(exc).strip()
                     bpy.context.window_manager.popup_menu(lambda menu,ctx:menu.layout.label(text=message),
@@ -269,10 +316,21 @@ class BBE_OT_apply_shape_pick(bpy.types.Operator):
     bl_options={'INTERNAL','UNDO'}
     part:StringProperty()
     owner:StringProperty()
+    prefab:BoolProperty()
     def execute(self,context):
         root=context.scene.objects.get(self.owner) if self.owner else None
+        if root and root.get('bbe_shape_blank') and not self.prefab:
+            use_id(root.bbe_shape,self.part)
+            if context.area:context.area.tag_redraw()
+            return {'FINISHED'}
         if self.owner and (not root or not root.get(ROOT)):return {'CANCELLED'}
-        try:replace_part(context,root,self.part)
+        try:
+            if self.prefab:
+                from .shape_tiles import snapshot
+                tile=snapshot(context,prefab=self.part)
+                replace_part(context,root,'',tile=tile)
+            else:
+                replace_part(context,root,self.part)
         except (ValueError,RuntimeError) as exc:
             self.report({'ERROR'},str(exc))
             return {'CANCELLED'}
@@ -336,18 +394,22 @@ class BBE_OT_shape_assets(bpy.types.Operator):
     bl_idname='bbe.shape_assets'
     bl_label='Choose from Asset Browser'
     bl_options={'INTERNAL'}
-    bl_description='Click a part to use it for this shape. Close the asset window to cancel'
+    bl_description='Choose a part or prefab to repeat across this shape'
+    blank:BoolProperty(default=False,options={'HIDDEN','SKIP_SAVE'})
     def execute(self,context):
         wm=context.window_manager
         before={w.as_pointer() for w in wm.windows}
         for pointer in set(_requests)-before:
             del _requests[pointer]
-        owner=(context.window,context.area,context.scene,selected_root(context))
+        from . import shape_blanks
+        target=shape_blanks.active(context) if self.blank else selected_root(context)
+        if self.blank and not target:return {'CANCELLED'}
+        owner=(context.window,context.area,context.scene,target)
         if 'FINISHED' not in bpy.ops.object.nms_launch_asset_browser_window():
             return {'CANCELLED'}
         for window in wm.windows:
             if window.as_pointer() not in before:
-                _requests[window.as_pointer()]={'owner':owner,'picked':False,'cursor':PickPointer(window)}
+                _requests[window.as_pointer()]={'owner':owner,'blank':self.blank,'picked':False,'cursor':PickPointer(window)}
                 return {'FINISHED'}
         return {'CANCELLED'}
 
@@ -355,7 +417,7 @@ class BBE_OT_shape_assets(bpy.types.Operator):
 class BBE_OT_shape_dropper(bpy.types.Operator):
     bl_idname='bbe.shape_dropper'
     bl_label='Pick a Viewport Part'
-    bl_description='Click a placed NMS part to use its Object ID and colour'
+    bl_description='Click a native part, group or prefab to use it as the repeating tile'
     bl_options={'UNDO','BLOCKING'}
     def invoke(self,context,event):
         self.owner=selected_root(context)
@@ -368,7 +430,7 @@ class BBE_OT_shape_dropper(bpy.types.Operator):
         self.handler=bpy.types.SpaceView3D.draw_handler_add(self.draw_pointer,(),'WINDOW','POST_PIXEL')
         _viewport_pickers[self.key]=self
         self.pointer.move(self.area,self.region,event)
-        self.area.header_text_set('Pick a shape part in the viewport. Esc cancels.')
+        self.area.header_text_set('Click a part, group or prefab to tile the shape. Esc cancels.')
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
     def draw_pointer(self):
@@ -403,17 +465,21 @@ class BBE_OT_shape_dropper(bpy.types.Operator):
             from .viewport_cutaway import scene_pick
             hit,_,_,_,obj,_=scene_pick(context.scene,context.evaluated_depsgraph_get(),origin,ray)
             obj=obj.original if hit else None
-            while obj and not obj.get('ObjectID'):
-                obj=obj.parent
+            from . import shape_tiles
+            obj=shape_tiles.owner(obj)
             if obj:
                 self.cancel(context)  # Restore the pointer before showing the loading bar.
                 try:
-                    replace_part(context,self.owner,obj['ObjectID'],obj.get('UserData'))
+                    if 'GroupID' in obj or 'PresetID' in obj:
+                        replace_part(context,self.owner,'',tile=shape_tiles.snapshot(context,obj=obj))
+                    else:
+                        from .part_overrides.fossil_models import resolve_model_id
+                        replace_part(context,self.owner,resolve_model_id(obj),obj.get('UserData'))
                 except (ValueError,RuntimeError) as exc:
                     self.report({'ERROR'},str(exc))
                     return {'CANCELLED'}
                 return {'FINISHED'}
-            self.report({'INFO'},'Click a placed NMS part')
+            self.report({'INFO'},'Click a placed NMS part, group or prefab')
         return {'PASS_THROUGH'} if event.type in {'MIDDLEMOUSE','WHEELUPMOUSE','WHEELDOWNMOUSE','MOUSEMOVE'} else {'RUNNING_MODAL'}
 
 
@@ -430,6 +496,11 @@ def part_geometry(obj):
         while ancestor!=obj:
             relative=ancestor.matrix_local @ relative
             ancestor=ancestor.parent
+        # Reflect the visible group back into the original fitting frame.
+        # Its pivot can be offset from the midpoint of the group's bounds.
+        if obj.get('bbe_shape_reflected_tile'):
+            from .shape_copies import FLIP_X
+            relative=FLIP_X @ relative
         yield item,relative
 
 
@@ -515,6 +586,16 @@ def choose(context,objects):
 def copy_settings(source,target):
     for key in FIELDS:
         setattr(target,key,getattr(source,key))
+    target.deform_points.clear()
+    for point in source.deform_points:
+        clone = target.deform_points.add()
+        clone.effect, clone.center = point.effect, point.center
+        clone.strength, clone.locked = point.strength, point.locked
+        clone.plane = point.plane
+        clone.pinch_axis = point.pinch_axis
+    target.active_point = source.active_point
+    for effect in ('twist','bend','pinch'):
+        target['lock_'+effect] = source.get('lock_'+effect, False)
     if 'chosen_part' not in source and 'chosen_part' in target:
         del target['chosen_part']
 
@@ -598,7 +679,7 @@ def ungroup_shapes(context):
     return restored
 
 
-def build(context,*,new=False,owner=None,refine=False,reflow=False,progress=None,placement=None):
+def build(context,*,new=False,owner=None,refine=False,reflow=False,progress=None,placement=None,blank_mesh=None):
     from . import builder_v2
     from .utils import dictionary
     root=owner if owner is not None else None if new else selected_root(context)
@@ -607,14 +688,18 @@ def build(context,*,new=False,owner=None,refine=False,reflow=False,progress=None
         placement=Matrix.Translation(target.matrix_world.translation if target else context.scene.cursor.location)
     s=root.bbe_shape if root else context.scene.bbe_shape
     part=s.part_id.strip().lstrip('^').upper()
-    if part not in dictionary.get_nice_names_diictionary() and not builder_v2.BUILDER.get_obj_path(part):
+    tile=s.tile_source
+    if not tile and part not in dictionary.get_nice_names_diictionary() and not builder_v2.BUILDER.get_obj_path(part):
         raise ValueError('Unknown Object ID. Choose a part from Assets or the viewport.')
     kind=s.outline if s.dimension=='D2' else s.shell
     old=shape_parts(root) if root else []
+    if len({p[INDEX] for p in old})!=len(old):
+        raise ValueError('Use Separate Copies in Shape Studio before refitting this shape.')
     collection=root.users_collection[0] if root else context.collection
     selection=list(context.selected_objects)
     active=context.active_object
-    reusable=bool(old and root.get('bbe_shape_part')==part and root.get('bbe_shape_paint','')==s.paint)
+    tile_key=tile['bbe_tile_key'] if tile else ''
+    reusable=bool(old and root.get('bbe_shape_tile_key','')==tile_key and root.get('bbe_shape_part')==part and root.get('bbe_shape_paint','')==s.paint)
     stage=[]
     created_root=False
     new_objects_before=None
@@ -624,7 +709,14 @@ def build(context,*,new=False,owner=None,refine=False,reflow=False,progress=None
             # Measure only the native part and helpers, never a user-parented part.
         else:
             new_objects_before=set(bpy.data.objects)
-            template=builder_v2.add_part(part,user_data=int(s.paint) if s.paint else None,build_rigs=False).object
+            if tile:
+                template=tile.copy()
+                collection.objects.link(template)
+                from . import shape_copies
+                if root and shape_copies.MIRROR in root:
+                    shape_copies.mirror_tiles([template])
+            else:
+                template=builder_v2.add_part(part,user_data=int(s.paint) if s.paint else None,build_rigs=False).object
             stage.append(template)
             context.view_layer.update()
         footprint,correction=part_face(template,s.face,with_depth=True)
@@ -633,10 +725,17 @@ def build(context,*,new=False,owner=None,refine=False,reflow=False,progress=None
             from .shape_planar import face_profile
             footprint,correction=face_profile(part_geometry(template),footprint,correction,context.evaluated_depsgraph_get())
         if progress:progress.update(.16,'Fitting the shape surface')
-        from . import shape_deform
+        from . import shape_deform, shape_layers
         auto_face=automatic_part_face(template)
+        if blank_mesh is not None:
+            from . import shape_blanks
+            shape_blanks.layout(context,root,blank_mesh,footprint)
         surface=shape_deform.surface(root,s,footprint,correction,refined=True if refine else None,
-                                     reflow=reflow,planar=planar,budgeted=True)
+                                     reflow=reflow,planar=planar,budgeted=True,refit_turn=True)
+        tile_cost=tile.get('part_count',1) if tile else 1
+        limit=s.part_limit if s.dimension=='D2' else shape_layout.MAX_PARTS
+        if tile and len(surface.slots)*tile_cost>limit:
+            raise ValueError(f'{len(surface.slots)} tiles x {tile_cost} parts exceeds the {limit:,}-part limit. Reduce detail or increase Piece scale.')
         frames=[Matrix(m) for m in surface.matrices(s).tolist()]
         if not root:
             root=bpy.data.objects.new('Shapes | '+shape_layout.LABELS[kind],None)
@@ -649,6 +748,8 @@ def build(context,*,new=False,owner=None,refine=False,reflow=False,progress=None
         # Allocate first, mutate existing pieces only once all copies are ready.
         reuse_layout=reusable and not (refine and not root.get('bbe_shape_refined'))
         by_slot={p[INDEX]:p for p in old} if reuse_layout else {}
+        coords=shape_layers.paint_coordinates(surface) if planar else None
+        paints=shape_layers.paint_templates(root,old,surface,coords) if reuse_layout and planar else None
         pieces=[]
         retained=set()
         helpers=[h for h in template.children_recursive if h.get(HELPER)] if reusable else list(template.children_recursive)
@@ -656,7 +757,10 @@ def build(context,*,new=False,owner=None,refine=False,reflow=False,progress=None
         count=len(surface.slots)
         for index,slot in enumerate(surface.slots):
             if progress and index%16==0:progress.batch(index,count,.28,.70,'Preparing pieces')
-            if slot in by_slot:
+            paint=paints.get(slot) if paints else None
+            fallback = paint if isinstance(paint,str) else None
+            if fallback is not None:paint=None
+            if slot in by_slot and (paint is None or paint.get('UserData')==by_slot[slot].get('UserData')):
                 obj=by_slot[slot]
                 retained.add(obj)
                 pieces.append(obj)
@@ -666,9 +770,14 @@ def build(context,*,new=False,owner=None,refine=False,reflow=False,progress=None
                 for h in helpers:
                     h[HELPER]=True
             else:
-                obj=template.copy()
+                source=paint or template
+                obj=source.copy()
                 stage.append(obj)
                 collection.objects.link(obj)
+                if fallback is not None:
+                    from .utils import material
+                    obj['UserData']=fallback
+                    material.restore_material(obj,fallback)
                 remap={template:obj}
                 for helper in helpers:
                     clone=helper.copy()
@@ -677,6 +786,7 @@ def build(context,*,new=False,owner=None,refine=False,reflow=False,progress=None
                     remap[helper]=clone
                 for helper in helpers:
                     remap[helper].parent=remap[helper.parent]
+            if tile:obj['GroupID']=uuid4().hex
             obj.parent=root
             obj.matrix_parent_inverse=Matrix.Identity(4)
             obj['order']=base_order+index
@@ -690,6 +800,8 @@ def build(context,*,new=False,owner=None,refine=False,reflow=False,progress=None
             obj.matrix_basis=frame @ delta
             obj[FRAME]=encode(frame)
             obj[INDEX]=surface.slots[i]
+            if coords is not None:obj[shape_layers.UV]=coords[i].tolist()
+            elif shape_layers.UV in obj:del obj[shape_layers.UV]
         if progress:progress.update(.90,'Replacing the previous pieces')
         stale=[p for p in old if p not in retained]
         if not pieces and not reusable:
@@ -714,9 +826,16 @@ def build(context,*,new=False,owner=None,refine=False,reflow=False,progress=None
         if surface.fill_scale is None:
             if 'bbe_shape_fill_scale' in root:del root['bbe_shape_fill_scale']
         else:root['bbe_shape_fill_scale']=surface.fill_scale
+        if getattr(surface,'fill_turn',0.):
+            root[shape_layout.FILL_TURN]=surface.fill_turn
+        elif shape_layout.FILL_TURN in root:
+            del root[shape_layout.FILL_TURN]
+        from . import shape_cone
+        shape_cone.store(root,surface)
         root['bbe_shape_rest_dims']=surface.dims.tolist()
         root['bbe_shape_auto_face']=auto_face
         root['bbe_shape_kind']=kind
+        root['bbe_shape_tile_key']=tile_key
         root['bbe_shape_part']=part
         root['bbe_shape_paint']=s.paint
         if s.dimension=='D2':
@@ -746,6 +865,24 @@ def build(context,*,new=False,owner=None,refine=False,reflow=False,progress=None
         raise
 
 
+def repopulate(context, root):
+    """Restore the current layout, including gaps from native Blender deletion."""
+    from . import shape_pieces, shape_surface
+    if root.get(shape_surface.DRAFT):
+        raise ValueError('Apply or cancel the sculpt preview before repopulating.')
+    before = {p[INDEX] for p in shape_parts(root)}
+    # Dropping individual openings leaves the chosen shell faces, sculpt and
+    # per-slot edits intact. Native Delete may have left no opening records.
+    openings = root.pop(shape_pieces.KEY, None)
+    try:
+        build(context, owner=root)
+    except Exception:
+        if openings is not None:
+            root[shape_pieces.KEY] = openings
+        raise
+    return sum(p[INDEX] not in before for p in shape_parts(root))
+
+
 class BBE_OT_shape_build(bpy.types.Operator):
     bl_idname='bbe.shape_build'
     bl_label='Build Shape'
@@ -760,7 +897,9 @@ class BBE_OT_shape_build(bpy.types.Operator):
         except (ValueError,RuntimeError,KeyError) as exc:
             self.report({'ERROR'},str(exc))
             return {'CANCELLED'}
-        self.report({'INFO'},f"{root.name} · {root['bbe_shape_count']} parts")
+        tile = root.bbe_shape.tile_source
+        count = root['bbe_shape_count'] * (tile['part_count'] if tile else 1)
+        self.report({'INFO'}, f'{root.name} | {count} parts')
         return {'FINISHED'}
 
 
@@ -782,8 +921,16 @@ class BBE_OT_shape_select(bpy.types.Operator):
 
 
 def draw(layout,context,sidebar=False,*,guided=False):
-    from . import i18n
+    from . import i18n, shape_blanks
     ui=i18n.localized_layout(layout)
+    if not guided and context.mode=='SCULPT' and shape_blanks.active(context):
+        ui.operator('bbe.blank_sculpt_control',text='Return to BBE',icon='LOOP_BACK').action='RETURN'
+        if len(shape_blanks.visible(context))>1:
+            row=ui.row()
+            row.operator('bbe.blank_sculpt_control',text='Previous blank',icon='TRIA_LEFT').action='PREVIOUS'
+            row.operator('bbe.blank_sculpt_control',text='Next blank',icon='TRIA_RIGHT').action='NEXT'
+        ui.label(text='Return to merge blanks or populate the shell.')
+        return
     s=context.scene.bbe_shape
     tabs=ui.row(align=True)
     from .save_editor.function_help import corner_help
@@ -804,6 +951,25 @@ def draw(layout,context,sidebar=False,*,guided=False):
     for key,label in presets:
         item=grid.operator('bbe.start_shape',text=label if sidebar else '',icon_value=preview_icon(key),depress=key==kind)
         item.kind=key
+    if not guided:
+        row=ui.row()
+        row.operator_context='INVOKE_DEFAULT'
+        if s.dimension=='D2':
+            row.operator('bbe.match_curve',text='Match Curve',icon='MOD_SHRINKWRAP')
+            row.operator('bbe.merge_shapes',text='Merge Shapes',icon='AUTOMERGE_ON')
+            row=ui.row()
+            row.operator_context='INVOKE_DEFAULT'
+        row.operator('bbe.bend_existing_parts',text='Bend Existing Parts' if s.dimension=='D2' else 'Surface Grid',icon='MOD_SIMPLEDEFORM')
+        row.operator('bbe.blank_menu',text='Add Blank…',icon='MESH_ICOSPHERE')
+        if context.mode=='OBJECT' and shape_blanks.visible(context):
+            row=ui.row()
+            row.operator_context='INVOKE_DEFAULT'
+            row.operator('bbe.blank_merge_menu',text='Merge Blanks…',icon='AUTOMERGE_ON')
+            row.operator('bbe.select_blanks',text='Select All Blanks',icon='RESTRICT_SELECT_OFF')
+        root=selected_root(context)
+        if root and context.mode=='OBJECT' and root.bbe_shape.dimension=='D3':
+            row=ui.row()
+            row.operator('bbe.shape_action',text='Repopulate shape',icon='FILE_REFRESH').action='RESTORE_PIECES'
 
 
 class VIEW3D_PT_bbe_shapes(bpy.types.Panel):
@@ -823,6 +989,6 @@ class VIEW3D_PT_bbe_shapes(bpy.types.Panel):
             draw(self.layout,context,sidebar=True)
 
 
-classes=(BBE_PG_shape,BBE_OT_shape_preset,BBE_OT_start_shape,BBE_OT_apply_shape_pick,BBE_OT_shape_assets,BBE_OT_shape_dropper,
+classes=(BBE_PG_deform_point,BBE_PG_shape,BBE_OT_shape_preset,BBE_OT_start_shape,BBE_OT_apply_shape_pick,BBE_OT_shape_assets,BBE_OT_shape_dropper,
          BBE_OT_shape_build,BBE_OT_shape_select,VIEW3D_PT_bbe_shapes)
 

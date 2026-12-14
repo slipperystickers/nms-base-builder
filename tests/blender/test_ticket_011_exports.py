@@ -93,6 +93,87 @@ try:
     for i,part in enumerate(('B_COK_A','BUILDFLATPANEL','BUILDWALL')):
         obj=builder.add_part(part,high_res=False,user_data=0).object;obj.location=(i*4,0,0)
     bpy.context.scene.nms_base_tool.string_base='Spaceman'
+    # Exercise the I/O button's real invocation against two independent save points.
+    import shutil, struct
+    for i, path in enumerate(paths):
+        root = fixture()
+        root['QAUnrelatedProgress'] = i
+        save = files.SaveFile(path)
+        save.json_data = root
+        save.save()
+        header = struct.pack('<I', 0xeeeeeebe) + bytes(380)
+        path.with_name('mf_' + path.name).write_bytes(
+            files.steam_metadata.crypt(header, files.steam_metadata.storage_number(path.name)))
+    data = select()
+    original = {path: path.read_bytes() for path in folder.glob('*.hg')}
+    backup_dir = files.backup_policy.directory(paths)
+    assert not backup_dir.exists()
+    with patch.object(files.backup_policy, 'snapshot', side_effect=OSError('Backup unavailable')):
+        try:
+            bpy.ops.bbe.optimizer_export('INVOKE_DEFAULT')
+        except RuntimeError as exc:
+            assert 'Backup unavailable' in str(exc)
+        else:
+            raise AssertionError('Expected backup failure')
+        assert all(path.read_bytes() == blob for path, blob in original.items())
+    bpy.context.scene.nms_base_tool.string_base = 'Renamed Corvette'
+    assert bpy.ops.bbe.optimizer_export('INVOKE_DEFAULT') == {'FINISHED'}
+    assert data.get_current_base_identifiers().base_name == 'Renamed Corvette'
+    generations = list(backup_dir.iterdir())
+    assert len(generations) == 1
+    for i, path in enumerate(paths):
+        result = files.SaveFile(path).load()
+        assert result['QAUnrelatedProgress'] == i
+        assert core.get(core.ships(result, 'Main')[2], 'Name') == 'Renamed Corvette'
+        bases = core.get(core.player(result, 'Main'), 'PersistentPlayerBases')
+        assert len(core.get(bases[repair.linked_builds(result, 'Main', 2)[0]], 'Objects')) == 3
+        for other in (0, 3):
+            assert core.ships(result, 'Main')[other] == core.ships(fixture(), 'Main')[other]
+    for path, blob in original.items():
+        backup = generations[0] / path.name
+        assert backup.read_bytes() == blob
+        shutil.copyfile(backup, path)
+    assert all(path.read_bytes() == blob for path, blob in original.items())
+    assert bpy.ops.bbe.optimizer_export('INVOKE_DEFAULT') == {'CANCELLED'}
+    assert all(path.read_bytes() == blob for path, blob in original.items())
+    assert len(list(backup_dir.iterdir())) == 1
+    # A ship slot can be free in the newest point and occupied in the other.
+    older = files.SaveFile(paths[0])
+    older.load()
+    core.add_minimal(older.json_data, 'Main', 1, 'Existing only in this save point')
+    older.save()
+    newer_time = paths[0].stat().st_mtime_ns + 1_000_000_000
+    os.utime(paths[1], ns=(newer_time, newer_time))
+    current = select()
+    current.nms_base_index = 'Default'
+    add = actions.BBE_OT_io_add_minimal_corvette
+    def open_add():
+        op = NS(dialog_key='', ship_name='Starter', report=lambda *args: None)
+        op.cancel = MethodType(add.cancel, op)
+        ui = NS(scene=bpy.context.scene, window_manager=NS(invoke_props_dialog=lambda *a,**k: {'RUNNING_MODAL'}))
+        assert add.invoke(op, ui, None) == {'RUNNING_MODAL'}, errors
+        assert op.slot == 'Main:4'
+        return op
+    pre_add = {p:p.read_bytes() for p in folder.glob('*.hg')}
+    op = open_add()
+    assert all(item[0] != 'Main:1' for item in actions.minimal_slot_items(op, None))
+    op.cancel(bpy.context)
+    assert all(p.read_bytes() == blob for p,blob in pre_add.items())
+    expected = {p:files.SaveFile(p).load() for p in paths}
+    for root in expected.values():
+        core.add_minimal(root, 'Main', 4, 'Starter')
+    op = open_add()
+    assert add.execute(op, bpy.context) == {'FINISHED'}, errors
+    assert current.get_current_base_identifiers().user_data == 4
+    assert all(files.SaveFile(p).load() == root for p,root in expected.items())
+    latest = max(backup_dir.iterdir())
+    assert all((latest/p.name).read_bytes() == blob for p,blob in pre_add.items())
+    results.append(dict(test='minimal_starter_selected', distinct_save_points=True, backup_verified=True))
+    for path in paths:
+        path.with_name('mf_' + path.name).unlink()
+    bpy.context.scene.nms_base_tool.string_base = 'Spaceman'
+    results.append(dict(test='one_click_optimized_export', backup_failure_unchanged=True,
+                        all_four_files_restored=True, stale_target_rejected=True))
     for optimized in (False,True):
         write(fixture());select()
         for repeat in range(4):run_export(optimized,repeat)

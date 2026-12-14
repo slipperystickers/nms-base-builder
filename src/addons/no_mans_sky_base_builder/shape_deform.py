@@ -1,4 +1,5 @@
 """Transport rigid native parts over a deformed shape without remeshing them."""
+from math import cos, sin
 from mathutils import Euler, Matrix, Vector
 
 
@@ -6,32 +7,122 @@ def dimensions(settings):
     return (settings.width,settings.depth,settings.height)
 
 
+def point_values(s):
+    """Material-space coordinates shared by live controls and saved sculpt snapshots."""
+    if hasattr(s, 'deform_points'):
+        return [(p.effect, p.center, p.strength) for p in s.deform_points if p.strength]
+    return getattr(s, 'extra_points', ())
+
+
+def bend_planes(s):
+    if hasattr(s, 'deform_points'):
+        return [getattr(p, 'plane', 0.) for p in s.deform_points if p.effect == 'bend' and p.strength]
+    return getattr(s, 'bend_planes', ())
+
+
+def pinch_axes(s):
+    if hasattr(s,'deform_points'):
+        return [getattr(p,'pinch_axis',0) for p in s.deform_points if p.effect=='pinch' and p.strength]
+    return getattr(s,'pinch_axes',())
+
+
+def tip_offset(s):
+    if s.dimension == 'D3' and getattr(s, 'shell', 'CONE') == 'CONE':
+        return getattr(s, 'tip_offset', (0.,)*3)
+    return (0.,)*3
+
+
+def is_deformed(s):
+    return bool(s.pinch or s.bend or s.twist or point_values(s) or any(tip_offset(s)))
+
+
+def needs_cone_fill(root):
+    s = root.bbe_shape
+    if s.dimension != 'D3' or s.shell != 'CONE':
+        return False
+    from . import shape_cone
+    return shape_cone.enabled(root,s) and shape_cone.KEY not in root
+
+
 def map_points(points,s):
+    offset = tip_offset(s)
+    if any(offset):
+        from . import shape_cone
+        return shape_cone.pull(points, s, offset, _map_controls)
+    return _map_controls(points,s)
+
+
+def _map_controls(points,s):
     import numpy as np
     axial=2 if s.dimension=='D3' else 1
     side=1 if axial==2 else 2
     span=s.height if axial==2 else s.depth
     out=points.copy()
-    if not (s.pinch or s.twist or s.bend):return out
+    extra = point_values(s)
+    if not (s.pinch or s.twist or s.bend or extra):return out
+    bends = [(center / 100 - .5, strength) for effect, center, strength in extra if effect == 'bend']
+    # Carry each hinge through the same preceding transforms as its surrounding tiles.
+    if bends:
+        pivots = np.zeros((len(bends),3))
+        pivots[:,axial] = [center * span for center, _ in bends]
+        out = np.concatenate((out,pivots))
     position=out[:,axial].copy()
     fraction=position/span
-    pinch=1-s.pinch*np.maximum(0.,1-(2*fraction)**2)**2
-    x=out[:,0]*pinch
-    y=out[:,side]*pinch
-    angle=s.twist*fraction
+    # Each side spans half the effect, with its own length to the selected center.
+    def centered(effect):
+        center = getattr(s, effect + '_center', 50.) / 100. - .5
+        distance = fraction - center
+        half_span = np.where(distance < 0, .5 + center, .5 - center)
+        return distance / (2 * half_span), half_span, center
+
+    pinch_position, _, _ = centered('pinch')
+    # 0 preserves the original radial pinch. XZ and YZ narrow one axis.
+    x,y = out[:,0].copy(),out[:,side].copy()
+    def squeeze(factor,axis):
+        if axis != 2:
+            x[:] *= factor
+        if axis != 1:
+            y[:] *= factor
+    squeeze(1-s.pinch*np.maximum(0.,1-(2*pinch_position)**2)**2,
+            getattr(s,'pinch_axis',0) if axial==2 else 0)
+    axes = iter(pinch_axes(s) if axial==2 else ())
+    for effect, center, strength in extra:
+        if effect == 'pinch':
+            distance = fraction - (center / 100 - .5)
+            radius = np.where(distance < 0, min(.25,center/100), min(.25,1-center/100))
+            squeeze(1-strength*np.maximum(0.,1-(distance/radius)**2)**2,next(axes,0))
+    angle=s.twist*centered('twist')[0]
     ca,sa=np.cos(angle),np.sin(angle)
-    transverse=x*ca-y*sa
+    out[:,0]=x*ca-y*sa
     out[:,side]=x*sa+y*ca
     if abs(s.bend)>1e-6:
-        angle=s.bend*fraction
-        radius=span/s.bend
+        plane = getattr(s, 'bend_plane', 0.) if axial == 2 else 0.
+        cx, cy = cos(plane), sin(plane)
+        transverse = out[:,0]*cx + out[:,side]*cy
+        bend_position, half_span, center = centered('bend')
+        angle=s.bend*bend_position
+        radius=2*half_span*span/s.bend
         # Half-angle form stays accurate close to zero bend.
-        out[:,0]=2*radius*np.sin(angle/2)**2+transverse*np.cos(angle)
-        out[:,axial]=(radius-transverse)*np.sin(angle)
-    else:
-        out[:,0]=transverse
-    return out
-
+        delta=2*(radius-transverse)*np.sin(angle/2)**2
+        out[:,0]+=cx*delta
+        out[:,side]+=cy*delta
+        out[:,axial]=center*span+(radius-transverse)*np.sin(angle)
+    planes = bend_planes(s) if axial == 2 else ()
+    for index, (center, strength) in enumerate(bends):
+        # A smooth local hinge. Beyond its transition the rest of the limb rotates rigidly.
+        t = np.clip((fraction - center) / .30 + .5, 0, 1)
+        angle = strength * t*t*(3-2*t)
+        c, sn = np.cos(angle), np.sin(angle)
+        plane = planes[index] if index < len(planes) else 0.
+        cx, cy = cos(plane), sin(plane)
+        pivot_x, pivot_y, pivot_z = out[len(points)+index,[0,side,axial]]
+        dx = (out[:,0]-pivot_x)*cx + (out[:,side]-pivot_y)*cy
+        dz = out[:,axial]-pivot_z
+        delta = (c-1)*dx + sn*dz
+        out[:,0] += cx*delta
+        out[:,side] += cy*delta
+        out[:,axial] = pivot_z - sn*dx + c*dz
+    return out[:len(points)]
 
 
 class Surface:
@@ -46,6 +137,7 @@ class Surface:
         self.scales=np.array([c[3] for c in cells])
         self.footprint=footprint
         self.protected=False
+        self.match=None
         self.fill_scale=None
         self.aspect=footprint[0]/footprint[1]
         self.correction=np.asarray(correction,dtype=float)
@@ -62,7 +154,7 @@ class Surface:
         count=len(self.points)
         matrices=np.zeros((count,4,4))
         matrices[:,3,3]=1.
-        if (not s.twist and not s.bend and not s.pinch and np.all(ratio==1)):
+        if (not is_deformed(s) and np.all(ratio==1)):
             pos,u,v,n,scale=self.points,self.u,self.v,self.n,self.scales
         else:
             eps=max(min(self.dims)*.00001,1e-8)
@@ -103,7 +195,7 @@ class Surface:
                 u=normalize(u*(1-weight)+alt_u*weight,u)
                 v=normalize(np.cross(n,u),v)
                 scale=self.scales*np.maximum(fit_width(u,v),.001)
-                if self.fill_scale is not None and (s.twist or s.bend or s.pinch):
+                if self.fill_scale is not None and is_deformed(s):
                     # The tangent at the centre can underestimate a tile on a curved
                     # surface. Include the four transported corners in the fitted span.
                     half_w=self.scales*self.footprint[0]/2
@@ -112,6 +204,10 @@ class Surface:
                         corner=deform(self.points+self.u*(sign_u*half_w[:,None])+self.v*(sign_v*half_h[:,None]))-pos
                         scale=np.maximum(scale,2*abs(dot(corner,u))/self.footprint[0])
                         scale=np.maximum(scale,2*abs(dot(corner,v))/self.footprint[1])
+            if hasattr(self,'wall') and self.wall.any() and is_deformed(s):
+                from . import shape_cone
+                scale=scale.copy()
+                shape_cone.fit(self,deform,pos,u,v,n,scale)
         matrices[:,:3,0]=u*scale[:,None]
         matrices[:,:3,1]=v*scale[:,None]
         matrices[:,:3,2]=n*scale[:,None]
@@ -120,12 +216,18 @@ class Surface:
             matrices=matrices[self.sculpt_indices] @ self.sculpt_offsets
         elif hasattr(self,'piece_indices'):
             matrices=matrices[self.piece_indices]
+        if self.match is not None:
+            from .shape_match import curvature_at_scale, wrap_frames
+            wrap_frames(matrices,curvature_at_scale(self.match,s),self.footprint[2]*s.size/(self.fill_scale or 1.))
+        if hasattr(self,'layers'):
+            from .shape_layers import separate
+            separate(self,matrices,s)
         if tiles:return matrices
         local=Matrix.LocRotScale(Vector(s.offset),Euler(s.turn).to_quaternion(),Vector((s.size/(self.fill_scale or 1.),)*3))
         return matrices @ (np.asarray(local) @ self.correction)
 
 
-def surface(root,s,footprint,correction,*,refined=None,reflow=False,planar=False,budgeted=False,sculpt=False):
+def surface(root,s,footprint,correction,*,refined=None,reflow=False,planar=False,budgeted=False,sculpt=False,refit_turn=False):
     if root is not None and root.get('bbe_shape_mesh_tiles'):
         from . import shape_surface, shape_pieces
         result=(shape_surface.refill(root,s,footprint,correction) if reflow and s.fill_gaps and s.fit
@@ -135,11 +237,16 @@ def surface(root,s,footprint,correction,*,refined=None,reflow=False,planar=False
     from types import SimpleNamespace
     from . import shape_layout
     protected = s.fit and (s.filled_2d if s.dimension=='D2' else s.preserve_edges and s.shell in shape_layout.FACETED)
-    dims=tuple(root.get('bbe_shape_rest_dims',dimensions(s))) if root and not (reflow and protected and not root.get('bbe_shape_sculpt')) else dimensions(s)
+    # Recompute round caps at the new aspect ratio, even without a fitted fill.
+    refit_bounds = (protected or shape_layout.custom_ellipse(s)
+                    or (s.dimension=='D3' and s.shell=='CONE' and s.fit and s.fill_gaps))
+    dims=tuple(root.get('bbe_shape_rest_dims',dimensions(s))) if root and not (reflow and refit_bounds and not root.get('bbe_shape_sculpt')) else dimensions(s)
     layout=SimpleNamespace(width=dims[0],depth=dims[1],height=dims[2],
         **{key:getattr(s,key) for key in ('dimension','outline','shell','detail','sides','flat','fit','filled_2d','preserve_edges','tube_ratio','pole_taper')})
     fill_scale=root.get('bbe_shape_fill_scale') if root is not None else None
     layout.planar=planar
+    layout.profile_mode=getattr(s,'profile_mode','AUTO')
+    layout.profile=tuple(getattr(s,'profile',(0.,)*4))
     layout.edge_detail=s.edge_detail
     layout.rim_layout=planar and (budgeted or root is None or root.get('bbe_shape_rim_layout',False))
     layout.edge_quality=s.edge_quality
@@ -155,14 +262,63 @@ def surface(root,s,footprint,correction,*,refined=None,reflow=False,planar=False
             layout.detail=min(layout.detail,layout.part_limit)
         elif layout.detail>(512 if s.dimension=='D2' else 128):
             raise ValueError('This fill exceeds the 4,096-part limit. Increase Piece scale to use fewer parts.')
+    turn = 0.
+    if s.dimension == 'D3' and s.fit:
+        turn = root.get(shape_layout.FILL_TURN, 0.) if root else 0.
+        if (root is None or reflow or refit_turn) and s.fill_gaps and not (root and root.get('bbe_shape_sculpt')):
+            turn = shape_layout.fill_turn(s)
+        if turn:
+            # Keep the native pivot correction and final Euler rotation. Only
+            # the fitted cell and the row spacing change with the part's spin.
+            native = footprint
+            footprint = shape_layout.turned_footprint(native, turn)
+            axis = 1 if s.shell in shape_layout.POLAR or s.shell == 'TORUS' else 0
+            layout.tile_density = native[axis] / footprint[axis]
+            if layout.detail * layout.tile_density > 128:
+                raise ValueError('This rotation needs too many pieces. Increase Piece scale or choose a wider outside face.')
+    tile=getattr(s,"tile_source",None)
+    if tile:layout.part_limit=max(1,layout.part_limit//tile.get("part_count",1))
     groups=[]
     if refined is None:refined=root is None or bool(root.get('bbe_shape_refined'))
-    all_cells=shape_layout.placements(layout,footprint,groups,refined=refined)
+    from . import shape_layers
+    layers=shape_layers.specs(root) if root and s.dimension=='D2' else None
+    layout.rim_flags=[]
+    if layers:
+        all_cells,slots,groups=shape_layers.compose(layout,footprint,layers)
+    else:
+        all_cells=shape_layout.placements(layout,footprint,groups,refined=refined)
+    courses=None
+    if s.dimension=='D3' and s.shell=='CONE':
+        from . import shape_cone
+        courses=shape_cone.expand(root,s,all_cells,groups,footprint,root is None or reflow or refit_turn)
     excluded=set(root.get('bbe_shape_excluded','').split('|')) if root else set()
-    slots=[i for i,group in enumerate(groups) if group not in excluded]
-    result=Surface([all_cells[i] for i in slots],dims,footprint,correction)
+    if not layers:
+        slots=[i for i,group in enumerate(groups) if group not in excluded]
+        all_visible=[all_cells[i] for i in slots]
+    else:
+        all_visible=all_cells
+    from .shape_copies import correction_for
+    result=Surface(all_visible,dims,footprint,correction_for(root,correction))
+    if courses or (s.dimension=='D3' and s.shell=='CONE' and s.fit and s.fill_gaps
+                   and not (root and root.get('bbe_shape_sculpt'))):
+        # A straight or legacy cone has no extra courses yet. Fit its existing
+        # panels during the first drag, then add stretched courses on release.
+        import numpy as np
+        result.courses, fractions = courses or (None, [1.]*len(groups))
+        result.wall=np.array([groups[i]=='Wall' for i in slots])
+        result.fraction=np.array([fractions[i] for i in slots if groups[i]=='Wall'])[:,None]
+    if layers:
+        result.layers=layers
+        result.layer_counts=layout.layer_counts
+    if planar:
+        flags=layout.rim_flags
+        result.rim=flags if layers else [bool(flags and flags[i]) for i in slots]
+    if root is not None and s.dimension=='D2':
+        from .shape_match import KEY
+        result.match=root.get(KEY)
     result.protected=protected and not planar
     result.fill_scale=fill_scale
+    result.fill_turn=turn
     result.slots=slots
     result.groups=groups
     result.base_slots=slots

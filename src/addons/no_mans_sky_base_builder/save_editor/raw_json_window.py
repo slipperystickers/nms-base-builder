@@ -893,4 +893,10 @@ def main():
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        # This standalone process has no console. Even a failed Qt import
+        # must leave the user with a visible reason the editor couldn't open.
+        ctypes.windll.user32.MessageBoxW(None, str(exc), 'Raw Save JSON unavailable', 0x10010)
+        raise SystemExit(1)

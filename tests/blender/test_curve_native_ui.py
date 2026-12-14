@@ -104,6 +104,16 @@ assert not studio_visible(ctx)
 assert bpy.ops.bbe.curve_add(kind='LINE') == {'FINISHED'}
 guide = ctx.active_object
 assert studio_visible(ctx)
+assert bpy.ops.object.nms_asset_browser_object_selected(object_id='BUILDFLATPANEL', is_preset=False) == {'FINISHED'}
+part = ctx.active_object
+assert not studio_visible(ctx)
+for active, other in ((guide, part), (part, guide)):
+    s.choose(ctx, [active, other])
+    assert c.active_curve(ctx) == guide and studio_visible(ctx)
+    assert ctx.active_object == active and set(ctx.selected_objects) == {guide, part}
+    assert not s.child_mode(ctx, guide)
+    s.choose(ctx, [part])
+    assert not studio_visible(ctx)
 with TemporaryDirectory() as folder, patch.object(module('preset').Preset, 'PRESET_PATH', folder):
     fixture = {'BaseVersion': 5, 'Prefab': [{'ObjectID': '^BUILDWALL', 'Position': [0, 0, 0],
                'Up': [0, 1, 0], 'At': [0, 0, 1], 'UserData': 0, 'Timestamp': 1}]}
@@ -121,11 +131,19 @@ s.choose(ctx, [member])
 member['curve_parent'] = guide.name
 assert c.active_curve(ctx) is None and not studio_visible(ctx)
 s.choose(ctx, [guide])
+assert studio_visible(ctx)
+assert bpy.ops.bbe.curve_action(action='HIDE_CONTROLS') == {'FINISHED'}
 assert not studio_visible(ctx)
 assert bpy.ops.bbe.curve_action(action='SHOW_CONTROLS') == {'FINISHED'}
 assert studio_visible(ctx)
 assert bpy.ops.bbe.curve_action(action='HIDE_CONTROLS') == {'FINISHED'}
 assert not studio_visible(ctx)
+s.choose(ctx, [part])
+assert not studio_visible(ctx)
+s.choose(ctx, [part, guide])
+assert studio_visible(ctx)
+assert bpy.ops.bbe.studio_action(action='DUPLICATE') == {'FINISHED'}
+assert len(curve.get_all_curve_children(guide)) == 10 and studio_visible(ctx)
 report('curve_native_ui',dict(status='passed',native_tools=3,native_move=True,native_individual_rotate_scale=True,
     median_rotation=True,defaults=True,toggles=True,selection=True,layout=True,lower_position=True,
     edit_persistence=True,save_export_roundtrip=True))

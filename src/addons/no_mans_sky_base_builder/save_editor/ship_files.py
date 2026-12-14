@@ -1,6 +1,5 @@
 """Review snapshots and transactional Steam save operations."""
 import hashlib
-import json
 import os
 import tempfile
 import time
@@ -22,15 +21,15 @@ def export_hashes(paths):
                            if p.with_name('mf_' + p.name).exists()])
 
 
-def commit_roots(roots, expected, progress=None):
+def commit_roots(roots, expected, progress=None, *, preserve_invalid_utf8=False):
     """Export each save point's own edited root, preserving its other progress."""
     roots = {Path(p).resolve(): root for p, root in roots.items()}
     if not roots:
         raise ValueError('No save files selected')
     if progress is not None:
-        return _commit(None, roots, expected, None, None, False, progress, roots)
+        return _commit(None, roots, expected, None, None, False, progress, roots, preserve_invalid_utf8)
     with progress_ui.Activity('Exporting build to save') as progress:
-        return _commit(None, roots, expected, None, None, False, progress, roots)
+        return _commit(None, roots, expected, None, None, False, progress, roots, preserve_invalid_utf8)
 
 
 def read(links):
@@ -60,16 +59,18 @@ def empty_slots(folder):
     return [i for i in range(1,16) if not any(p.exists() or p.with_name('mf_'+p.name).exists() for p in slot_paths(folder,i))]
 
 
-def commit(root, paths, expected, source=None, name=None, create=False, progress=None):
+def commit(root, paths, expected, source=None, name=None, create=False, progress=None, *, preserve_invalid_utf8=False):
     """All files staged/verified first. No replace of occupied duplicate targets."""
     if progress is not None:
-        return _commit(root, paths, expected, source, name, create, progress)
-    title = 'Creating new save slot' if create else 'Saving Ship Management changes'
+        return _commit(root, paths, expected, source, name, create, progress,
+                       preserve_invalid_utf8=preserve_invalid_utf8)
+    title = 'Creating new save slot' if create else 'Saving equipment changes'
     with progress_ui.Activity(title) as progress:
-        return _commit(root, paths, expected, source, name, create, progress)
+        return _commit(root, paths, expected, source, name, create, progress,
+                       preserve_invalid_utf8=preserve_invalid_utf8)
 
 
-def _commit(root, paths, expected, source, name, create, progress, roots=None):
+def _commit(root, paths, expected, source, name, create, progress, roots=None, preserve_invalid_utf8=False):
     prepared, temps, replaced, backups = [], [], [], []
     generation = None
     # The Steam metadata timestamp is whole Unix seconds. Publish all data and
@@ -93,7 +94,7 @@ def _commit(root, paths, expected, source, name, create, progress, roots=None):
     try:
         progress.update(.05, 'Checking source saves')
         if hashes(expected) != expected:
-            raise ValueError('Save changed since the review opened. Reopen Ship Management.')
+            raise ValueError('Save changed since the review opened. Reopen Equipment/Ship Manager.')
         for index, path in enumerate(paths):
             current_root = roots[path] if roots is not None else root
             progress.update(.10 + .45 * index / max(1, len(paths)),
@@ -104,10 +105,10 @@ def _commit(root, paths, expected, source, name, create, progress, roots=None):
             os.close(fd)
             temp = Path(filename)
             temps.append(temp)
-            save = SaveFile(temp)
+            save = SaveFile(temp, preserve_invalid_utf8=preserve_invalid_utf8)
             save.json_data = current_root
-            save.save()
-            if SaveFile(temp).load() != current_root:
+            decoded_size = save.save()
+            if save.load() != current_root:
                 raise ValueError('Compressed save round-trip failed')
             encoded = temp.read_bytes()
             stage(path, encoded)
@@ -116,7 +117,6 @@ def _commit(root, paths, expected, source, name, create, progress, roots=None):
             if create and not meta.exists():
                 raise ValueError('Steam metadata is required to create a new save slot')
             if meta.exists():
-                decoded_size = len(json.dumps(current_root,separators=(',',':'),ensure_ascii=False).encode('utf8'))+1
                 rebuilt = steam_metadata.rebuild(meta.read_bytes(), meta_source.name, path.name, len(encoded), decoded_size, name, timestamp=write_time)
                 stage(path.with_name('mf_'+path.name), rebuilt)
         progress.update(.60, 'Backing up original saves' if not create else 'Checking new slot')

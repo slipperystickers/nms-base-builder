@@ -36,3 +36,9 @@ into the same number. Fuel usage and cooldown are shown as reductions
 manoeuvrability effects are also included. This is not a ship-total/DPS
 simulator. A game update that changes procedural tables requires rebuilding
 this reference. Automated comparisons do not replace in-game verification.
+
+The companion equipment_technology_stats.zip uses the same offline format.
+Exosuit and multi-tool procedural values were generated using local NMSE
+revision 6e0fd3a3c92456ac7241e106856ca8be76b2e46b and its Upgrades.json.
+Fixed equipment values and the upgrade flag come from the native technology
+table. The equipment archive covers all 183 entries in equipment_technology.json.

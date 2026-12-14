@@ -6,7 +6,7 @@ from copy import copy
 import bpy
 import mathutils
 
-from .utils import blend_utils, material, materials_v2, mirror_pivot
+from .utils import blend_utils, material, materials_v2, mirror_pivot, mirror_utils, curve_pivot
 from .utils import python as python_utils
 
 z_compensate = mathutils.Matrix.Rotation(math.radians(-90.0), 4, "X")
@@ -320,7 +320,8 @@ class Part(object):
         # material set. Reaching here means an old proxy was asked for anyway,
         # so drop the cache hit and import one. See utils/materials_v2.py.
         cached_bpy_object = getattr(existing_object, "object", None)
-        if cached_bpy_object is not None and materials_v2.is_high_res(cached_bpy_object):
+        if cached_bpy_object is not None and (materials_v2.is_high_res(cached_bpy_object) or
+                                              (cached_bpy_object.type == 'MESH' and curve_pivot.CURVE_OFFSET in cached_bpy_object.data)):
             existing_object = None
 
         if existing_object:
@@ -382,8 +383,9 @@ class Part(object):
         
         # Get Matrix Data
         world_matrix = mirror_pivot.native_matrix(
-            self.matrix_world, self.object_id,
+            curve_pivot.canonical_matrix(self.object, self.matrix_world), self.object_id,
             normalized=mirror_pivot.is_normalized(self.object))
+        export_id, world_matrix = mirror_utils.native_export_placement(self.object_id, world_matrix)
         for field, axis, column in (('Up', 'Y', 1), ('At', 'Z', 2)):
             if field == 'At' and self.object_id in _CABLE_IDS:
                 continue  # A coincident cable's endpoint displacement can be zero.
@@ -404,7 +406,7 @@ class Part(object):
         at = world_matrix_offset.col[2].to_3d().normalized()
         
         return {
-            Part.PROP_OBJECT_ID: self.object_id_format,
+            Part.PROP_OBJECT_ID: f"^{export_id}",
             Part.PROP_POSITION : list(pos),
             Part.PROP_UP: list(up),
             Part.PROP_AT: list(at),
@@ -582,9 +584,10 @@ class Part(object):
 
         # Get the snap points from the dictionary.
         points = self.SNAP_MATRIX_DICTIONARY[use_group]["snap_points"]
-        if not mirror_pivot.is_normalized(self.object):
+        offset = curve_pivot.native_local_offset(self.object)
+        if not offset.length_squared:
             return points
-        offset = mathutils.Matrix.Translation(mirror_pivot.pivot(self.object_id))
+        offset = mathutils.Matrix.Translation(offset)
         return {name: dict(info, matrix=[list(row) for row in
                 offset @ mathutils.Matrix(info['matrix'])])
                 for name, info in points.items()}

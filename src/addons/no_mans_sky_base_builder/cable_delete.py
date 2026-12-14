@@ -45,8 +45,9 @@ def deletion_targets(scene, selected, source, hierarchy):
             pending.extend(owned)
     if source == 'BUILDER':
         ordinary = selected - prefabs
-        guides = {obj.name for obj in ordinary if curve.is_bezier_or_nurbs_path(obj)}
-        parents = {obj for obj in ordinary if obj.name not in guides}
+        paths = {obj for obj in ordinary if curve.is_bezier_or_nurbs_path(obj)}
+        guides = {obj.name for obj in paths if obj.get('bbe_repeat_kind') not in {'AXIS', 'EDGE'}}
+        parents = ordinary - paths
         # Object.children scans all Blender objects. Walk the scene once for a
         # batch of floor tiles instead of repeating that scan for each tile.
         if parents:
@@ -147,7 +148,8 @@ class DeletePlan:
         return bool(self.attached or self.selected_spans or self.bound)
 
     def apply(self, context, remove_attached, global_delete):
-        from . import shape_pieces
+        from . import shape_pieces, duplication_tools
+        self.targets = duplication_tools.remove_guides_for_delete(context, self.targets, global_delete)
         piece_edits = shape_pieces.prepare_delete(self.targets)
         spans = self.selected_spans | (self.attached if remove_attached else set())
         points = set(self.bound)
@@ -224,10 +226,11 @@ def make_plan(context, source, hierarchy=False):
     has_prefab = any(obj.get('PresetID') for obj in selected)
     from . import shapes
     has_shape = any(obj.get(shapes.ROOT) or shapes.INDEX in obj for obj in targets)
-    if not has_prefab and not has_shape and not any(obj.get('ObjectID') or is_point(obj) for obj in targets):
+    has_repeat = any(obj.type == 'CURVE' and obj.get('bbe_repeat_kind') in {'AXIS', 'EDGE'} for obj in selected)
+    if not has_repeat and not has_prefab and not has_shape and not any(obj.get('ObjectID') or is_point(obj) for obj in targets):
         return None
     plan = DeletePlan(context.scene, targets)
-    return plan if has_prefab or has_shape or plan.relevant else None
+    return plan if has_repeat or has_prefab or has_shape or plan.relevant else None
 
 
 def ask(operator, context, plan):
@@ -326,7 +329,8 @@ def wrap_menu(original, native_id):
     def wrapper(menu, context):
         source = 'OUTLINER' if native_id == 'outliner.delete' else 'VIEWPORT'
         if context.mode == 'OBJECT' and any(
-                obj.get('ObjectID') or obj.get('PresetID') or obj.get('bbe_shape_controller') or is_point(obj) for obj in selection(context, source)):
+                obj.get('ObjectID') or obj.get('PresetID') or obj.get('bbe_shape_controller') or
+                obj.get('bbe_repeat_kind') in {'AXIS', 'EDGE'} or is_point(obj) for obj in selection(context, source)):
             menu = SimpleNamespace(layout=_DeleteLayout(menu.layout, native_id))
         return original(menu, context)
     return wrapper

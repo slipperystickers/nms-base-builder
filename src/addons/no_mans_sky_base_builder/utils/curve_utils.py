@@ -3,7 +3,7 @@ import time
 import math
 
 from mathutils import Vector, Quaternion, Matrix
-from .. import curve_distribution as distribution
+from .. import curve_distribution as distribution, curve_follow
 from mathutils.geometry import interpolate_bezier
 from . import mirror_utils
 
@@ -384,6 +384,11 @@ def mirror_curve(curve_obj, axis='X', center = Vector((0,0,0))):
                 pt.co[axis_idx] *= -1.0
                 pt.tilt *= -1.0
     
+    # Point tilt changes sign under reflection, including the procedural roll
+    # that must be subtracted again when the editable corkscrew is rebuilt.
+    from ..curve_winding import TILT_KEY
+    if TILT_KEY in curve_obj:
+        curve_obj[TILT_KEY] = [-value for value in curve_obj[TILT_KEY]]
     if center is not None:
         curve_obj.matrix_world = mirrored_world
         if curve_obj.get('bbe_easy_curve') and curve_obj.bbe_curve.kind != 'FREE':
@@ -422,7 +427,9 @@ def normalise_curve_scale(curve_obj):
     current_scale = curve_obj.scale[:]
     
     # Early exit if already normalized
-    if current_scale == (1.0, 1.0, 1.0):
+    # Baking a reflected guide into its points changes the Follow Path frame
+    # after the followers have been calibrated against it.
+    if current_scale == (1.0, 1.0, 1.0) or any(value < 0 for value in current_scale):
         return
     
     if distribution.KEY in curve_obj:
@@ -659,6 +666,12 @@ def build_density_samples(curve, sample_count):
     return samples
 
 
+def _set_factor(obj,automatic):
+    factor = obj.get(curve_follow.STATION,automatic)
+    if obj.get("curve_factor") != factor:
+        obj["curve_factor"] = factor
+
+
 def calculate_curve_factors(curve, existing_objs):
     
     object_count = len(existing_objs)
@@ -677,25 +690,24 @@ def calculate_curve_factors(curve, existing_objs):
         denominator = max(1e-10, length, run if cyclic else 0.)
         for obj, distance in zip(existing_objs, distances):
             factor = min(1., (lead + distance) / denominator)
-            if obj.get('curve_factor') != factor:
-                obj['curve_factor'] = factor
+            _set_factor(obj,factor)
         return
 
     if distribution.KEY in curve:
         length=build_curve_eval_data(curve,32)[1]*abs(curve.matrix_world.to_scale().x)
         for obj,distance in zip(existing_objs,distribution.distances(curve,object_count,curve.bbe_curve)):
             factor=distance/max(1e-8,length)
-            if obj.get('curve_factor')!=factor:obj['curve_factor']=factor
+            _set_factor(obj,factor)
         return
 
     if curve.get('bbe_curve_spacing') is not None and object_count>1:
-        length=build_curve_eval_data(curve,32)[1]*curve.matrix_world.to_scale().x
+        length=build_curve_eval_data(curve,32)[1]*abs(curve.matrix_world.to_scale().x)
         cyclic=curve.data.splines[0].use_cyclic_u
         intervals=object_count if cyclic else object_count-1
         gap=min(max(.001,float(curve['bbe_curve_spacing'])),length/intervals)
         for index,obj in enumerate(existing_objs):
             factor=index*gap/max(1e-8,length)
-            if obj.get('curve_factor')!=factor:obj['curve_factor']=factor
+            _set_factor(obj,factor)
         return
 
     sample_factors, cumulative_density, total_density = build_density_samples(
@@ -704,7 +716,7 @@ def calculate_curve_factors(curve, existing_objs):
 
     # Calculate object positions
     if object_count == 1:
-        existing_objs[0]["curve_factor"] = 0.0
+        _set_factor(existing_objs[0],0.0)
     else:
         for index, obj in enumerate(existing_objs):
             # A closed path's endpoint is its start. New position-only arrays
@@ -714,8 +726,7 @@ def calculate_curve_factors(curve, existing_objs):
             position = index / (object_count if cyclic else object_count - 1)
             target_density = position * total_density
             factor = factor_from_density(cumulative_density,sample_factors,target_density)
-            if obj.get("curve_factor") != factor:
-                obj["curve_factor"] = factor
+            _set_factor(obj,factor)
 
 
 def get_total_curve_density(curve, object_count=10):

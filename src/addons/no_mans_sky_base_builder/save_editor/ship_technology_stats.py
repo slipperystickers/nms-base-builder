@@ -13,6 +13,7 @@ from zipfile import BadZipFile, ZipFile
 from .ship_core import RES
 
 ARCHIVE = RES / 'ship_technology_stats.zip'
+EQUIPMENT_ARCHIVE = RES / 'equipment_technology_stats.zip'
 LABELS = {
     'Ship_Boost': 'Boost speed',
     'Ship_BoostManeuverability': 'Boost manoeuvrability',
@@ -53,21 +54,21 @@ FLAGS = {'Ship_PulseDrive', 'Ship_Hyperdrive', 'Ship_Launcher',
          'Ship_Hyperdrive_QuickWarp'}
 
 
-@lru_cache(maxsize=1)
-def reference():
-    with ZipFile(ARCHIVE) as archive:
+@lru_cache(maxsize=2)
+def reference(archive_path=ARCHIVE):
+    with ZipFile(archive_path) as archive:
         return json.loads(archive.read('index.json'))['items']
 
 
 @lru_cache(maxsize=4)
-def seed_table(identifier):
+def seed_table(identifier, archive_path=ARCHIVE):
     # A bounded cache avoids holding all 100,000-seed tables in Blender memory.
-    with ZipFile(ARCHIVE) as archive:
+    with ZipFile(archive_path) as archive:
         return archive.read(identifier + '.bin')
 
 
 def label(stat):
-    return LABELS.get(stat, re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', stat.removeprefix('Ship_').replace('_', ' ')))
+    return LABELS.get(stat, re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', stat.removeprefix('Ship_').removeprefix('Suit_').removeprefix('Weapon_').replace('_', ' ')))
 
 
 def format_value(stat, value, core=False):
@@ -100,7 +101,8 @@ def details(item):
         return result
     try:
         base = catalog.base_id(identifier)
-        data = reference().get(base)
+        archive = EQUIPMENT_ARCHIVE if entry.get("category") in ("Suit", "Weapon") else ARCHIVE
+        data = reference(archive).get(base)
         if data is None:
             result['notes'].append('Bonus data is unavailable for this technology.')
             return result
@@ -110,7 +112,7 @@ def details(item):
                 result['notes'].append('A valid procedural roll is needed to show bonuses.')
                 return result
             columns = data['stats']
-            values = struct.unpack_from('<' + 'f' * len(columns), seed_table(data.get('table', base)), int(suffix) * 4 * len(columns))
+            values = struct.unpack_from('<' + 'f' * len(columns), seed_table(data.get('table', base), archive), int(suffix) * 4 * len(columns))
             pairs = zip(columns, values)
         else:
             by_id = {v['id']: v['value'] for v in data['values']}

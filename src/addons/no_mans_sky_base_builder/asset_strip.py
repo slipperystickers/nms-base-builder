@@ -144,6 +144,7 @@ def clear_hover(window, area):
         area.tag_redraw()
 
 def visible(context):
+    if context.mode=='SCULPT':return False
     if not context.space_data.show_region_header or not context.space_data.show_region_tool_header:
         return False
     from . import toolbar_surface

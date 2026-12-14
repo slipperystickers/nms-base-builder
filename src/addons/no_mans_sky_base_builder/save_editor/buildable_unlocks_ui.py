@@ -12,6 +12,16 @@ SESSION = None
 _CATEGORIES = [('ALL', 'All Categories', '')]
 _GROUPS = [('ALL', 'All Item Groups', '')]
 _ORIGINS = [('ALL', 'All Origins', ''), ('STANDARD', 'Standard Items', 'Items without a reward-origin tag')]
+TABS = ('Blueprints', 'Rewards', 'Progression', 'Currencies')
+
+
+def _section(item):
+    if item['kind'] == 'Progression':
+        return 'Progression'
+    if item.get('account_field') or item['category'].split(' / ', 1)[0] in {
+            'Expedition', 'Quicksilver', 'Twitch Drops', 'Titles', 'Platform Rewards'}:
+        return 'Rewards'
+    return 'Blueprints'
 
 
 def _state(context):
@@ -27,6 +37,34 @@ def _matches(row, state):
         state.category == 'ALL' or row.category == state.category) and (
         origin == 'ALL' or (origin == 'STANDARD' and not tags) or origin in tags) and (
         not needle or needle in (row.name + ' ' + row.item_id + ' ' + row.object_ids + ' ' + row.related_id + ' ' + row.tags).casefold())
+
+
+def bulk_groups(state):
+    groups = {'SAVE': [], 'ACCOUNT': []}
+    for row in state.items:
+        if row.supported and not row.already_known:
+            # Save + account rewards require an explicit account-wide selection.
+            groups['ACCOUNT' if row.account_reward else 'SAVE'].append(row)
+    return groups
+
+
+def bulk_state(rows):
+    """Check state of an eligible group. An empty group is unchecked."""
+    selected = sum(row.selected for row in rows)
+    if selected == 0:
+        return 'EMPTY'
+    return 'ALL' if selected == len(rows) else 'PARTIAL'
+
+
+def set_bulk(rows, selected):
+    for row in rows:
+        if row.supported and not row.already_known and row.selected != selected:
+            row.selected = selected
+
+
+def _matching_unlocks(state):
+    return [row for row in state.items if row.supported and not row.already_known
+            and row.section == state.tab and _matches(row, state)]
 
 
 def _populate(context, progress=None):
@@ -46,6 +84,7 @@ def _populate(context, progress=None):
         row.object_ids = ', '.join('^' + value.lstrip('^') for value in item.get('object_ids', []))
         row.related_id = item.get('related_id', '')
         row.category = item['category']
+        row.section = _section(item)
         row.tags = ', '.join(item.get('tags', []))
         row.supported = item['supported']
         row.already_known = item['already_known']
@@ -107,6 +146,12 @@ def _group_changed(self, context):
     _filter_changed(self, context)
 
 
+def _tab_changed(self, context):
+    self.search = ''
+    self.group = self.category = self.origin = 'ALL'
+    self.active = -1
+
+
 def _categories(self, context):
     group = self.group
     if group == 'ALL':
@@ -135,6 +180,7 @@ class BBE_PG_buildable_unlock_item(bpy.types.PropertyGroup):
     object_ids: bpy.props.StringProperty()
     related_id: bpy.props.StringProperty()
     category: bpy.props.StringProperty()
+    section: bpy.props.StringProperty()
     tags: bpy.props.StringProperty()
     scope: bpy.props.StringProperty()
     reason: bpy.props.StringProperty()
@@ -162,6 +208,7 @@ class BBE_PG_buildable_unlock_state(bpy.types.PropertyGroup):
     items: bpy.props.CollectionProperty(type=BBE_PG_buildable_unlock_item)
     currencies: bpy.props.CollectionProperty(type=BBE_PG_buildable_currency)
     active: bpy.props.IntProperty()
+    tab: bpy.props.EnumProperty(name='Section', items=[(name, name, '') for name in TABS], update=_tab_changed)
     search: bpy.props.StringProperty(name='Search name or ID', options={'TEXTEDIT_UPDATE'}, update=_filter_changed)
     group: bpy.props.EnumProperty(translation_context="BBEExtendedInterface", name='Item group', items=lambda self, context: _GROUPS, update=_group_changed)
     category: bpy.props.EnumProperty(translation_context="BBEExtendedInterface", name='Category', items=_categories, update=_filter_changed)
@@ -172,8 +219,11 @@ class BBE_PG_buildable_unlock_state(bpy.types.PropertyGroup):
 class BBE_UL_buildable_unlocks(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         check, name, identifiers, scope = _columns(layout.row(align=True))
-        check.enabled = item.supported and not item.already_known
-        check.prop(item, 'selected', text='')
+        if item.section == 'Progression' and not item.supported:
+            check.label(icon='INFO', text='')
+        else:
+            check.enabled = item.supported and not item.already_known
+            check.prop(item, 'selected', text='')
         name.label(text=item.name)
         exact_ids = item.object_ids or item.item_id
         if item.object_ids and item.item_id not in {s.strip().lstrip('^') for s in item.object_ids.split(',')}:
@@ -185,7 +235,8 @@ class BBE_UL_buildable_unlocks(bpy.types.UIList):
 
     def filter_items(self, context, data, propname):
         state = _state(context)
-        return [self.bitflag_filter_item if _matches(row, state) else 0 for row in getattr(data, propname)], []
+        return [self.bitflag_filter_item if row.section == state.tab and _matches(row, state)
+                else 0 for row in getattr(data, propname)], []
 
 
 class BBE_OT_buildable_unlock_select(bpy.types.Operator):
@@ -194,9 +245,22 @@ class BBE_OT_buildable_unlock_select(bpy.types.Operator):
     bl_label = 'Select Unlock Items'
     select: bpy.props.BoolProperty(default=True)
     visible_only: bpy.props.BoolProperty(default=False)
+    tab_only: bpy.props.BoolProperty(default=False)
+    scope: bpy.props.EnumProperty(items=[
+        ('CUSTOM', 'Selection', 'Use the supplied tab and filter options'),
+        ('MATCHES', 'All matches', 'All eligible matches across pages in this tab'),
+        ('SAVE', 'All save unlocks', 'All eligible save-only unlocks across tabs'),
+        ('ACCOUNT', 'All account rewards', 'All eligible account rewards, including linked save unlocks'),
+    ], default='CUSTOM', options={'SKIP_SAVE'})
 
     @classmethod
     def description(cls, context, properties):
+        if properties.scope == 'MATCHES':
+            return 'Check all available results across every page of the current tab and filters. Click again to clear them.'
+        if properties.scope == 'SAVE':
+            return 'Check all available save-only unlocks, including supported quests. Click again to clear them.'
+        if properties.scope == 'ACCOUNT':
+            return 'Check all available account rewards, including their linked save unlocks. Click again to clear them.'
         action = 'Select' if properties.select else 'Deselect'
         scope = 'matching the current filters' if properties.visible_only else 'across all categories and filters'
         return f'{action} all available, unlearned items {scope}'
@@ -205,10 +269,22 @@ class BBE_OT_buildable_unlock_select(bpy.types.Operator):
         if SESSION is None:
             return {'CANCELLED'}
         state = _state(context)
-        for row in state.items:
-            if (not self.visible_only or _matches(row, state)) and row.supported and not row.already_known:
-                row.selected = self.select
+        if self.scope == 'CUSTOM':
+            rows = (row for row in state.items if (not self.tab_only or row.section == state.tab)
+                    and (not self.visible_only or _matches(row, state)))
+            set_bulk(rows, self.select)
+        else:
+            rows = _matching_unlocks(state) if self.scope == 'MATCHES' else bulk_groups(state)[self.scope]
+            set_bulk(rows, bulk_state(rows) != 'ALL')
         return {'FINISHED'}
+
+
+def _bulk_checkbox(layout, scope, label, rows):
+    check = bulk_state(rows)
+    group = layout.row(align=True)
+    group.enabled = bool(rows)
+    icon = {'EMPTY': 'CHECKBOX_DEHLT', 'PARTIAL': 'REMOVE', 'ALL': 'CHECKBOX_HLT'}[check]
+    group.operator('bbe.buildable_unlock_select', text=label, icon=icon, depress=(check == 'ALL')).scope = scope
 
 
 def _clear(context):
@@ -227,8 +303,8 @@ def _on_load(_):
 class BBE_OT_buildable_unlocks(bpy.types.Operator):
     bl_idname = 'bbe.buildable_unlocks'
     bl_translation_context = "BBEExtendedInterface"
-    bl_label = 'Account Item Unlock and Currency Modify'
-    bl_description = 'Review item and account unlocks by name or ID, and edit Units, Nanites, and Quicksilver'
+    bl_label = 'Progression & Rewards'
+    bl_description = 'Review blueprints, account rewards, quest unlocks, and currency balances'
     game_closed: bpy.props.BoolProperty(name='No Man’s Sky is closed', default=False,
         description='Close the game before applying to prevent it overwriting the edited save')
 
@@ -239,6 +315,9 @@ class BBE_OT_buildable_unlocks(bpy.types.Operator):
 
     def invoke(self, context, event):
         global SESSION, _CATEGORIES, _GROUPS, _ORIGINS
+        window, area = context.window, context.area
+        viewport = (next((r for r in area.regions if r.type == 'WINDOW'), None)
+                    if area and area.type == 'VIEW_3D' else None)
         if SESSION is not None:
             self.report({'WARNING'}, 'An unlock review is already open')
             return {'CANCELLED'}
@@ -248,7 +327,7 @@ class BBE_OT_buildable_unlocks(bpy.types.Operator):
             if not slot:
                 raise ValueError('Select an account and save slot first')
             paths = [p for p in slot['saves'] if p and Path(p).is_file()]
-            with progress_ui.Activity('Opening Account Item Unlock and Currency Modify') as progress:
+            with progress_ui.Activity('Opening Progression & Rewards') as progress:
                 SESSION = core.read_review(paths, progress=progress_ui.Range(progress, 0., .55))
                 SESSION['loading'] = True
                 SESSION['source_scene'] = context.scene
@@ -258,6 +337,7 @@ class BBE_OT_buildable_unlocks(bpy.types.Operator):
                 _ORIGINS = [('ALL', 'All Origins', ''), ('STANDARD', 'Standard Items', 'Items without a reward-origin tag')] + [
                     (tag, tag, 'Filter ' + tag + ' items') for tag in sorted({t for i in SESSION['catalogue']['items'] for t in i.get('tags', [])})]
                 state = _state(context)
+                state.tab = 'Blueprints'
                 state.search = ''
                 state.group = 'ALL'
                 state.category = 'ALL'
@@ -268,11 +348,20 @@ class BBE_OT_buildable_unlocks(bpy.types.Operator):
                 _populate(context, progress_ui.Range(progress, .55, 1.))
                 SESSION['loading'] = False
             self.game_closed = False
-            return context.window_manager.invoke_props_dialog(self, width=900, confirm_text='Apply Changes')
+            from ..build_editors import open_editor
+            from .unlock_editor import ProgressionEditor
+            if viewport:
+                # Progress repaint may clear the invoking region (e.g. when opened from the sidebar).
+                with context.temp_override(window=window, area=area, region=viewport):
+                    return open_editor(self, context, event, ProgressionEditor, 560, 'Apply changes')
+            return open_editor(self, context, event, ProgressionEditor, 560, 'Apply changes')
         except Exception as exc:
             _clear(context)
             report_error(self, {'ERROR'}, str(exc))
             return {'CANCELLED'}
+
+    def modal(self, context, event):
+        return self._editor.modal(context, event)
 
     def draw(self, context):
         layout = i18n.localized_layout(self.layout)
@@ -280,72 +369,62 @@ class BBE_OT_buildable_unlocks(bpy.types.Operator):
             layout.label(text='The unlock review has closed')
             return
         state = _state(context)
-        layout.label(text=f"Save slot {SESSION['slot_label']} · {len(SESSION['paths'])} save point(s)")
-        layout.label(text=' / '.join(Path(p).name for p in SESSION['paths']))
-        if SESSION.get('account'):
-            layout.label(text='Account rewards: ' + Path(SESSION['account']['path']).parent.name)
-        elif SESSION.get('account_error'):
-            layout.label(text='Account reward editing unavailable: ' + SESSION['account_error'], icon='INFO')
-        filters = layout.row(align=True)
-        filters.prop(state, 'save_context')
-        filters.prop(state, 'group')
-        filters.prop(state, 'category')
-        balances = layout.box()
-        balances.label(text='Balances · check a currency to set its amount in the selected save context')
-        columns = balances.row(align=False)
-        for currency in state.currencies:
-            column = columns.column(align=True)
-            column.enabled = currency.supported
-            column.prop(currency, 'selected', text=currency.name)
-            amount = column.row(align=True)
-            amount.enabled = currency.selected
-            amount.prop(currency, 'amount', text='')
-            if currency.mixed:
-                column.label(text='Current: ' + currency.current, icon='INFO')
-            elif not currency.supported:
-                column.label(text='Unavailable', icon='INFO')
+        selected = sum(row.selected for row in state.items)
+        balances = sum(row.selected for row in state.currencies)
+        header = layout.row()
+        header.label(text=f"Slot {SESSION['slot_label']} · " + ' / '.join(Path(p).name for p in SESSION['paths']))
+        chooser = header.row()
+        chooser.enabled = not (selected or balances)
+        chooser.prop(state, 'save_context', text='')
+        layout.prop(state, 'tab', expand=True)
+        if state.tab == 'Currencies':
+            for currency in state.currencies:
+                line = layout.row()
+                line.enabled = currency.supported
+                line.prop(currency, 'selected', text=currency.name)
+                field = line.row()
+                field.enabled = currency.selected
+                field.prop(currency, 'amount', text='')
+                if currency.mixed or not currency.supported:
+                    layout.label(text=currency.reason or 'Current balances: ' + currency.current)
+        else:
+            if state.tab == 'Rewards':
+                account = SESSION.get('account')
+                layout.label(text='Account · ' + Path(account['path']).parent.name if account else SESSION['account_error'])
+            layout.prop(state, 'search', icon='VIEWZOOM')
+            filters = layout.row(align=True)
+            for key in ('group', 'category', 'origin'):
+                filters.prop(state, key, text='')
+            _bulk_checkbox(layout, 'MATCHES', 'Select all matches', _matching_unlocks(state))
+            layout.template_list('BBE_UL_buildable_unlocks', '', state, 'items', state, 'active', rows=6)
+            if 0 <= state.active < len(state.items):
+                item = state.items[state.active]
+                if item.section == state.tab and _matches(item, state):
+                    from .unlock_previews import preview_for_item
+                    preview = preview_for_item(SESSION['catalogue']['items'][state.active])
+                    detail = layout.row()
+                    if preview is not None:
+                        detail.template_icon(icon_value=preview.icon_id, scale=2.5)
+                    column = detail.column()
+                    column.label(text=f'{item.name} · {item.item_id}')
+                    if item.section == 'Progression' and not item.supported:
+                        column.label(text='Why this unlock is unavailable', icon='INFO')
+                    else:
+                        column.label(text=item.category + ' · ' + item.scope)
+                    if item.reason:
+                        for line in i18n.wrapped(item.reason, 60):
+                            column.label(text=line)
+            groups = bulk_groups(state)
+            buttons = layout.row(align=True)
+            _bulk_checkbox(buttons, 'SAVE', 'All save unlocks', groups['SAVE'])
+            _bulk_checkbox(buttons, 'ACCOUNT', 'All account rewards', groups['ACCOUNT'])
+        layout.label(text=f'{selected:,} unlocks selected · {balances} balances selected')
         try:
-            currencies = _currency_selection(state)
+            _currency_selection(state)
         except ValueError as error:
-            currencies = {}
-            warning = balances.row()
+            warning = layout.row()
             warning.alert = True
             warning.label(text=str(error), icon='ERROR')
-        layout.prop(state, 'origin')
-        layout.prop(state, 'search', icon='VIEWZOOM')
-        buttons = layout.row(align=True)
-        op = buttons.operator('bbe.buildable_unlock_select', text='Select All')
-        op.select, op.visible_only = True, False
-        op = buttons.operator('bbe.buildable_unlock_select', text='Deselect All')
-        op.select, op.visible_only = False, False
-        op = buttons.operator('bbe.buildable_unlock_select', text='Select Filtered')
-        op.select, op.visible_only = True, True
-        check, name, identifiers, scope = _columns(layout.row(align=True))
-        check.label(text='', icon='UNLOCKED')
-        name.label(text='Common name')
-        identifiers.label(text='Object ID / item ID')
-        scope.label(text='Scope')
-        layout.template_list('BBE_UL_buildable_unlocks', '', state, 'items', state, 'active', rows=12)
-        if state.items and 0 <= state.active < len(state.items):
-            item = state.items[state.active]
-            box = layout.box()
-            box.label(text=item.name + ' · ' + item.item_id)
-            if item.object_ids:
-                box.label(text='Object ID: ' + item.object_ids)
-            if item.related_id:
-                box.label(text='Linked product ID: ' + item.related_id)
-            box.label(text=item.category + (' · ' + item.tags if item.tags else ''))
-            if item.reason:
-                box.label(text=item.reason, icon='INFO')
-            if item.supported:
-                box.label(text=f'Already learned in {item.known_count}/{item.point_count} selected save points')
-                if item.account_reward:
-                    box.label(text='Account reward already unlocked' if item.account_known else 'Adds the listed reward to this account')
-        count = sum(row.selected and row.supported and not row.already_known for row in state.items)
-        unavailable = sum(not row.supported for row in state.items)
-        layout.label(text=f'{count} pending item(s) · {len(currencies)} balance(s) selected · {unavailable} unavailable item(s)')
-        layout.label(text='Apply saves checked balances and selected unlocks. Unchecked balances stay unchanged.')
-        layout.label(text='Verified backups are created before publication. Existing learned items are kept.')
         layout.prop(self, 'game_closed')
 
     def execute(self, context):
@@ -354,6 +433,12 @@ class BBE_OT_buildable_unlocks(bpy.types.Operator):
                 raise ValueError('Open an unlock review first')
             if not self.game_closed:
                 raise ValueError('Close No Man’s Sky and confirm the checkbox before applying')
+            if context.scene != SESSION['source_scene']:
+                raise ValueError('The active scene changed. Reopen Progression & Rewards.')
+            slot = context.scene.nms_save_data.get_current_slot_data()
+            paths = {Path(path).resolve() for path in (slot or {}).get('saves', ()) if path and Path(path).is_file()}
+            if paths != {Path(path).resolve() for path in SESSION['paths']}:
+                raise ValueError('The active save slot changed. Reopen Progression & Rewards.')
             state = _state(context)
             selected = [row.item_key for row in state.items if row.selected and row.supported and not row.already_known]
             account = SESSION.get('account')

@@ -4,35 +4,103 @@ import time
 
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
-from bpy_extras.view3d_utils import location_3d_to_region_2d
+from bpy_extras.view3d_utils import (location_3d_to_region_2d, region_2d_to_location_3d,
+                                   region_2d_to_vector_3d)
+from mathutils.geometry import intersect_line_line
 from mathutils import Matrix, Vector
 
-from . import shape_faces, shape_sculpt, shape_surface
+from . import shape_blanks, shape_blank_edit, shape_blank_ui
+from . import shape_repair_copies, shape_faces, shape_layers, shape_match, shape_pieces, shape_profile, shape_sculpt, shape_surface
 from . import i18n, curve_tools, curve_widgets as widgets, shape_deform, shape_layout, shapes
 
 _anchors={}
 FACE_ROW_HEIGHT=44
-LABELS={'width':'Width','depth':'Depth','height':'Height','twist':'Twist','bend':'Bend',
-        'pinch':'Pinch','size':'Piece scale','parent_size':'Overall scale',
+LABELS={'layer_gap':'Layer gap','width':'Width','depth':'Depth','height':'Height','twist':'Twist','bend':'Bend',
+        'pinch':'Pinch','bend_plane':'Bend plane','tip_offset':'Tip','size':'Piece scale','parent_size':'Overall scale',
         'sculpt_radius':'Brush radius','sculpt_strength':'Strength','sculpt_count':'Target pieces','edge_quality':'Edge detail','part_limit':'Part limit'}
+for effect in ('pinch', 'bend', 'twist'):
+    LABELS[effect + '_center'] = effect.title() + ' center'
 for axis in 'xyz':
     LABELS['offset_'+axis]='Move '+axis.upper()
     LABELS['turn_'+axis]='Rotate '+axis.upper()
 
 
+def cone_tip(root):
+    s=root.bbe_shape
+    return (s.dimension=='D3' and s.shell=='CONE' and
+            not root.get('bbe_shape_mesh_tiles') and not root.get('bbe_shape_sculpt'))
+
+
+def point_keys(s):
+    return ['twist','bend','pinch', *('point_'+str(i) for i in range(len(s.deform_points)))]
+
+
+def individual_controls(s):
+    return bool(len(s.deform_points) or any(s.get('lock_'+k) for k in ('pinch','bend','twist')))
+
+
+def point_for(s,key):
+    return s.deform_points[int(key.split('_')[1])]
+
+
+def point_label(s,key):
+    if key=='depth' and s.dimension=='D2':return 'Height'
+    if not key.startswith('point_'):
+        return LABELS[key]
+    point = point_for(s,key)
+    index = int(key.split('_')[1])
+    number = 2 + sum(p.effect == point.effect for p in list(s.deform_points)[:index])
+    return f'{point.effect.title()} {number}' + (' center' if key.endswith('_center') else ' plane' if key.endswith('_plane') else '')
+
+
+def locked(s,key):
+    key = key.removesuffix('_center').removesuffix('_plane').removesuffix('_axis')
+    return point_for(s,key).locked if key.startswith('point_') else s.get('lock_'+key,False)
+
+
+def plane_label(s,key):
+    effect = point_for(s,key).effect if key.startswith('point_') else key
+    if effect=='pinch':
+        return ('Both','XZ','YZ')[get(s,key+'_axis')]
+    if effect=='bend':
+        angle = get(s,key+'_plane')
+        if abs(angle)<.001:return 'XZ'
+        if abs(angle-90)<.001:return 'YZ'
+        return f'{angle:.1f}°'
+    return ''
+
+
 def get(s,key):
+    if key=='tip_offset':return Vector(s.tip_offset)
+    if key.startswith('point_'):
+        point = point_for(s,key)
+        if key.endswith('_center'):return point.center
+        if key.endswith('_axis'):return point.pinch_axis
+        if key.endswith('_plane'):return math.degrees(point.plane)
+        return math.degrees(point.strength) if point.effect=='bend' else point.strength*100
     if key.startswith(('turn_','offset_')):
         field,axis=key.split('_')
         value=getattr(s,field)['xyz'.index(axis)]
     else:
         value=getattr(s,key)
-    if key.startswith('turn_') or key in {'twist','bend'}:return math.degrees(value)
+    if key.startswith('turn_') or key in {'twist','bend','bend_plane'}:return math.degrees(value)
     if key=='pinch':return value*100
     return value
 
 
 def set_value(s,key,value):
-    if key.startswith('turn_') or key in {'twist','bend'}:value=math.radians(value)
+    if key.startswith('point_'):
+        point = point_for(s,key)
+        if key.endswith('_center'):point.center = value
+        elif key.endswith('_axis'):point.pinch_axis = int(value)
+        elif key.endswith('_plane'):point.plane = math.radians(max(-180,min(180,value)))
+        else:
+            lo, hi = limits(s,key)
+            value = max(lo,min(hi,value))
+            point.strength = math.radians(value) if point.effect=='bend' else value/100
+        return
+    if key=='bend_plane':value=max(-180,min(180,value))
+    if key.startswith('turn_') or key in {'twist','bend','bend_plane'}:value=math.radians(value)
     if key=='pinch':value/=100
     if key in {'part_limit','sculpt_count'}:value=round(value)
     if key.startswith(('turn_','offset_')):
@@ -46,8 +114,12 @@ def limits(s,key):
     if key=='sculpt_count':return 32,4096
     if key=='sculpt_strength':return .01,1
     if key=='sculpt_radius':return .05,max(s.width,s.height,s.depth,s.sculpt_radius*1.25)
+    if key=='layer_gap':return .05,20.
     if key=='edge_quality':return 0,100
     if key=='part_limit':return 1,shape_layout.MAX_PARTS
+    if key.endswith('_center'):return 1,99
+    if key.endswith('_plane'):return -180,180
+    if key.startswith('point_'):key = point_for(s,key).effect
     if key=='bend':return -170,170
     if key=='twist' or key.startswith('turn_'):return -180,180
     if key=='pinch':return -100,90
@@ -58,15 +130,34 @@ def limits(s,key):
     return .05,max(24,get(s,key)*1.65)
 
 
+def difference(a,b):
+    return (a-b).length if isinstance(a,Vector) else abs(a-b)
+
+
 class Gesture:
     """Keep rest cells and hand edits fixed until release; update existing pieces in place."""
     def __init__(self,root,key):
         self.root=root
         self.key=key
+        if locked(root.bbe_shape,key):
+            raise ValueError('Unlock this point before editing it.')
         self.start=get(root.bbe_shape,key)
         self.final_frames=None
+        self.blank = bool(root.get(shape_blanks.BLANK))
+        if self.blank:
+            if key == 'parent_size':
+                self.initial_scale = root.scale.copy()
+                if not self.start:
+                    raise ValueError('Restore a nonzero Y scale before scaling this blank.')
+            else:
+                if not (key in {'width','height','depth','tip_offset'} or
+                        key.startswith(('bend','twist','pinch','point_'))):
+                    raise ValueError('This setting only applies to populated shapes.')
+                self.mesh_edit = shape_blank_edit.MeshEdit(root)
+            return
         if key.startswith('sculpt_'):return
-        if key in {'parent_size','edge_quality','part_limit'}:return
+        self.reposition=key!='parent_size' or shape_match.KEY in root or shape_layers.KEY in root
+        if not self.reposition or key in {'edge_quality','part_limit'}:return
         import numpy as np
         self.pieces=shapes.shape_parts(root)
         if not self.pieces and root.get('bbe_shape_count')==0:return
@@ -80,22 +171,45 @@ class Gesture:
         self.surface=shape_deform.surface(root,s,footprint,correction,planar=planar)
         self.before=[p.matrix_basis.copy() for p in self.pieces]
         if len(self.surface.slots)!=len(self.pieces) or any(shapes.FRAME not in p for p in self.pieces):
+            if s.dimension=='D3':
+                raise ValueError('Pieces or layout changed. Choose Repopulate shape to restore missing pieces.')
             raise ValueError('Pieces or layout changed. Use Layout to refit this shape first.')
         self.deltas=np.array([np.asarray(shapes.decode(p[shapes.FRAME]).inverted_safe() @ old)
                               for p,old in zip(self.pieces,self.before)])
         if np.max(np.abs(self.deltas-np.eye(4)))<1e-6:self.deltas=None
 
     def preview(self,value):
+        if self.blank:
+            if self.key == 'parent_size':
+                self.root.scale = self.initial_scale * (max(.001, value) / self.start)
+                return
+            try:
+                set_value(self.root.bbe_shape,self.key,value)
+                self.mesh_edit.preview()
+            except (ValueError, RuntimeError):
+                self.cancel()
+                raise
+            return
         set_value(self.root.bbe_shape,self.key,value)
         if self.key.startswith('sculpt_'):return
-        if self.key in {'parent_size','edge_quality','part_limit'} or not self.pieces:return
-        frames=self.surface.matrices(self.root.bbe_shape)
+        if not self.reposition or self.key in {'edge_quality','part_limit'} or not self.pieces:return
+        try:frames=self.surface.matrices(self.root.bbe_shape)
+        except ValueError:
+            self.cancel()
+            raise
         display=frames if self.deltas is None else frames @ self.deltas
         for piece,matrix in zip(self.pieces,display.tolist()):
             piece.matrix_basis=Matrix(matrix)
         self.final_frames=frames
 
     def commit(self):
+        if self.blank:
+            if self.key != 'parent_size':
+                try:self.mesh_edit.commit()
+                except (ValueError, RuntimeError):
+                    self.cancel()
+                    raise
+            return
         s=self.root.bbe_shape
         if self.key.startswith('sculpt_'):return
         if self.key in {'edge_quality','part_limit'}:
@@ -106,8 +220,13 @@ class Gesture:
                     raise
             return
         refit_size=self.key=='size' and s.fill_gaps and s.fit
-        refit_bounds=self.key in {'width','depth','height'} and self.pieces and (self.surface.protected or 'bbe_shape_planar_face' in self.root)
-        if (refit_size or refit_bounds) and abs(get(s,self.key)-self.start)>1e-6:
+        refit_bounds=self.key in {'width','depth','height'} and self.pieces and (
+            self.surface.protected or 'bbe_shape_planar_face' in self.root or shape_layout.custom_ellipse(s))
+        refit_turn=self.key=='turn_z' and shape_layout.pending_turn(self.root)
+        refit_cone=(s.fill_gaps and s.fit and cone_tip(self.root) and
+                    (self.key in {'tip_offset','width','depth','height'} or
+                     self.key.startswith(('point_','twist','bend','pinch'))))
+        if refit_turn or ((refit_size or refit_bounds or refit_cone) and difference(get(s,self.key),self.start)>1e-6):
             target=get(s,self.key)
             self.cancel()
             set_value(s,self.key,target)
@@ -122,29 +241,93 @@ class Gesture:
         self.root['bbe_shape_rest_dims']=self.surface.dims.tolist()
 
     def cancel(self):
+        if self.blank and self.key == 'parent_size':
+            self.root.scale = self.initial_scale
+            return
         set_value(self.root.bbe_shape,self.key,self.start)
-        if self.key!='parent_size' and self.final_frames is not None:
+        if self.blank:
+            self.mesh_edit.cancel()
+            return
+        if self.final_frames is not None:
             for piece,matrix in zip(self.pieces,self.before):piece.matrix_basis=matrix
 
 
-def valid_root(context):
+def valid_root(context, *, parts_only=False, blank_home=False):
     from . import undo_guard
     if undo_guard.restoring or context.mode!='OBJECT':return None
     from . import shape_placement
     if shape_placement.busy(context.area):return None
+    if not parts_only:
+        obj = shape_blanks.active(context)
+        if obj and (shape_blank_ui.editing(context, obj) or (blank_home and len(shape_blanks.selected(context)) == 1)):
+            return obj
     return shapes.selected_root(context)
 
 
 def fields(s):
+    if s.studio_tab=='PROFILE':return ()
     if s.studio_tab=="SCULPT":return () if s.id_data.get('bbe_sculpt_pending') or not s.id_data.get(shape_surface.DRAFT) else ("sculpt_radius","sculpt_strength","sculpt_count")
     if s.studio_tab=='HOME':
-        return ('size','edge_quality') if s.dimension=='D2' and s.filled_2d and s.fit else ('size',)
-    if s.studio_tab=='DEFORM':return ('twist','bend','pinch')
+        if s.dimension=='D2' and s.filled_2d and s.fit:
+            return ('size','edge_quality','layer_gap') if shape_layers.KEY in s.id_data else ('size','edge_quality')
+        return ('size',)
+    if s.studio_tab=='DEFORM':
+        if s.dimension=='D3' and s.plane_mode:return ()
+        if individual_controls(s):
+            key=s.active_point
+            if locked(s,key):return ()
+            if s.move_centers:return (key+'_center',)
+            return (key,)
+        if s.move_centers:return ('twist_center','bend_center','pinch_center')
+        return ('twist','bend','pinch')
     if s.studio_tab=='PARTS':
         if shapes.native_pieces(bpy.context,s.id_data):return ()
         mode=s.piece_axes
         return ('size',)+tuple(mode+'_'+axis for axis in 'xyz')
     return ('width','depth')+(('height',) if s.dimension=='D3' else ())+('parent_size',)
+
+
+def can_merge(root):
+    s=root.bbe_shape
+    return (s.dimension=='D2' and s.filled_2d and shape_layers.KEY not in root and shape_match.KEY not in root)
+
+
+# Keep the original clip range per viewport. Only adjust it on explicit request.
+_clip_ends = {}
+
+
+def clip_action(context, root):
+    if shape_layers.KEY not in root or not isinstance(context.space_data, bpy.types.SpaceView3D):
+        return None
+    space = context.space_data
+    key = (context.screen.session_uid, space.as_pointer())
+    if key in _clip_ends and space.clip_end == 1000.:
+        return 'Restore Clip End'
+    view = context.region_data or space.region_3d
+    if (view.view_perspective == 'ORTHO' and space.clip_end > 4000.
+            and space.clip_start < 1000. and view.view_distance < 500.):
+        return 'Reduce flicker'
+    return None
+
+
+class BBE_OT_shape_depth_view(bpy.types.Operator):
+    bl_idname='bbe.shape_depth_view'
+    bl_label='Layer visibility'
+    bl_description='Toggle Clip End between 1,000 m and its previous value in this viewport to reduce flicker on thin layers. Distant objects may be clipped'
+
+    def execute(self,context):
+        root=valid_root(context)
+        if root is None or not clip_action(context,root):
+            return {'CANCELLED'}
+        space=context.space_data
+        key=(context.screen.session_uid,space.as_pointer())
+        if key in _clip_ends and space.clip_end==1000.:
+            space.clip_end=_clip_ends.pop(key)
+        else:
+            _clip_ends[key]=space.clip_end
+            space.clip_end=1000.
+        context.area.tag_redraw()
+        return {'FINISHED'}
 
 
 def rect(context,root):
@@ -153,10 +336,19 @@ def rect(context,root):
     # Keep the complete editor in smaller viewports by scaling its contents together.
     settings=root.bbe_shape
     tab='SHAPE' if settings.studio_tab=='LAYOUT' else settings.studio_tab
-    rows={'HOME':6,'SCULPT':3,'SHAPE':2,'DEFORM':1,'PARTS':3 if shapes.native_pieces(context,root) else 4}[tab]
+    if tab=='PROFILE':n=1
+    rows={'PROFILE':3,'HOME':6,'SCULPT':3,'SHAPE':2,'DEFORM':3 + int(individual_controls(settings)),'PARTS':3 if shapes.native_pieces(context,root) else 4}[tab]
+    if tab=='DEFORM' and settings.dimension=='D3' and settings.plane_mode:rows+=2
     if tab=='SHAPE':rows+=len(dimension_options(settings))
     if tab=='HOME' and (settings.dimension=='D2' or settings.shell in shape_layout.FACETED):rows+=1
+    if tab=='HOME' and settings.dimension=='D3':rows+=1
+    if tab=='HOME' and shape_repair_copies.needs_repair(root):rows+=1
+    if tab=='HOME' and (can_merge(root) or shape_profile.ellipse_layers(root) or clip_action(context,root)):rows+=1
+    if tab=='PROFILE' and len(shape_profile.ellipse_layers(root))>1:rows+=1
     height=76+29*rows+43*n+((55-25)+(FACE_ROW_HEIGHT-25) if tab=='HOME' else 0)
+    if root.get(shape_blanks.BLANK):
+        from . import shape_bend_ui
+        return shape_bend_ui.panel(context,height)
     region=context.region
     shelf=next((r for r in context.area.regions if r.type=='TOOLS' and r.width>1),None)
     margin=max(8,(shelf.x+shelf.width-region.x+8) if shelf else 8)
@@ -179,6 +371,8 @@ class BBE_OT_shape_card_move(bpy.types.Operator):
     def invoke(self,context,event):
         root=valid_root(context)
         if not root:return {'CANCELLED'}
+        from . import shape_bend_ui
+        self.anchors = shape_bend_ui._anchors if root.get(shape_blanks.BLANK) else _anchors
         x,y,w,h,s=rect(context,root)
         p=curve_tools.press_position(context,event)
         self.start=(x,y+h);self.press=(p.mouse_region_x,p.mouse_region_y)
@@ -187,8 +381,8 @@ class BBE_OT_shape_card_move(bpy.types.Operator):
     def modal(self,context,event):
         key=context.area.as_pointer()
         if event.type in {'ESC','RIGHTMOUSE'}:
-            _anchors[key]=self.start;context.area.tag_redraw();return {'CANCELLED'}
-        _anchors[key]=(self.start[0]+event.mouse_region_x-self.press[0],
+            self.anchors[key]=self.start;context.area.tag_redraw();return {'CANCELLED'}
+        self.anchors[key]=(self.start[0]+event.mouse_region_x-self.press[0],
                        self.start[1]+event.mouse_region_y-self.press[1])
         context.area.tag_redraw()
         return {'FINISHED'} if event.type=='LEFTMOUSE' and event.value=='RELEASE' else {'RUNNING_MODAL'}
@@ -202,15 +396,17 @@ class BBE_OT_shape_exact(bpy.types.Operator):
     value:FloatProperty(name='Value',precision=3)
     limit:IntProperty(name='Part limit',description='Maximum number of game parts for this 2D shape',min=1,max=shape_layout.MAX_PARTS)
     detail:FloatProperty(name='Edge detail',min=0,max=100,subtype='PERCENTAGE',precision=1)
+    gap:FloatProperty(name='Layer gap (mm)',min=.05,max=20.,precision=2)
     def value_field(self):
-        return {'part_limit':'limit','edge_quality':'detail'}.get(self.field,'value')
+        return {'part_limit':'limit','edge_quality':'detail','layer_gap':'gap'}.get(self.field,'value')
     def invoke(self,context,event):
         root=valid_root(context)
         if not root:return {'CANCELLED'}
         setattr(self,self.value_field(),get(root.bbe_shape,self.field))
         return context.window_manager.invoke_props_dialog(self,width=245)
     def draw(self,context):
-        self.layout.prop(self,self.value_field(),text=LABELS[self.field])
+        label=point_label(valid_root(context).bbe_shape,self.field)
+        self.layout.prop(self,self.value_field(),text=label+' (mm)' if self.field=='layer_gap' else label)
     def execute(self,context):
         root=valid_root(context)
         if not root:return {'CANCELLED'}
@@ -219,6 +415,51 @@ class BBE_OT_shape_exact(bpy.types.Operator):
         except (ValueError,RuntimeError) as error:
             self.report({'ERROR'},str(error));return {'CANCELLED'}
         return {'FINISHED'}
+
+
+class TipDrag:
+    """Move the tip in its view plane, or along a local axis through the initial tip."""
+    def __init__(self,context,root,press):
+        import numpy as np
+        self.region=context.region
+        self.view=context.space_data.region_3d
+        self.press=press
+        self.axis=None
+        s=root.bbe_shape
+        local=shape_deform.map_points(np.array([[0.,0.,s.height/2]]),s)[0]
+        self.origin=root.matrix_world @ Vector(local)
+        self.axes=root.matrix_world.to_3x3()
+        self.inverse=self.axes.inverted_safe()
+        self.start=self.unproject(press)
+
+    def hint(self,context):
+        mode='view plane' if self.axis is None else 'local '+'XYZ'[self.axis]
+        context.area.header_text_set(f'Drag Tip · {mode} · X/Y/Z toggle axis · Shift fine · Esc cancel')
+
+    def unproject(self,xy):
+        return region_2d_to_location_3d(self.region,self.view,xy,self.origin)
+
+    def offset(self,xy):
+        point=self.unproject(xy)
+        if self.axis is None:
+            return self.inverse @ (point-self.start)
+        unit=self.axes.col[self.axis].normalized()
+        def along_axis(pixel,position):
+            ray=region_2d_to_vector_3d(self.region,self.view,pixel)
+            if abs(unit.dot(ray))>.99:return None
+            hit=intersect_line_line(self.origin,self.origin+unit,position,position+ray)
+            return hit[0] if hit else None
+        start=along_axis(self.press,self.start)
+        end=along_axis(xy,point)
+        if start is None or end is None:
+            # Looking straight down the axis, use vertical mouse motion for depth.
+            per_pixel=(self.unproject(self.press+Vector((0,1)))-self.start).length
+            distance=(xy.y-self.press.y)*per_pixel
+        else:
+            distance=(end-start).dot(unit)
+        delta=Vector()
+        delta[self.axis]=distance/max(self.axes.col[self.axis].length,1e-8)
+        return delta
 
 
 class BBE_OT_shape_drag(bpy.types.Operator):
@@ -232,12 +473,31 @@ class BBE_OT_shape_drag(bpy.types.Operator):
     grip:BoolProperty(options={'HIDDEN','SKIP_SAVE'})
     @classmethod
     def description(cls,context,props):
-        return LABELS.get(props.field,'Shape')+' · Drag to adjust. Shift for fine control. Click the number for exact entry.'
+        root=valid_root(context)
+        if props.field=='tip_offset':
+            return 'Drag the tip in the view plane. X, Y or Z constrains to a local axis. Shift for fine control. Esc cancels.'
+        if props.field.endswith('_plane'):
+            return 'Turn this bend around the shape in degrees. 0° bends toward X and 90° toward Y.'
+        if props.field=='layer_gap':
+            return 'Minimum gap between colours in millimetres. Increase if layers flicker. Curved edges lift only where needed'
+        label='Height' if props.field=='depth' and root and root.bbe_shape.dimension=='D2' else LABELS.get(props.field,'Shape')
+        return label+' · Drag to adjust. Shift for fine control. Click the number for exact entry.'
     def invoke(self,context,event):
         root=valid_root(context)
         if not root:return {'CANCELLED'}
+        s = root.bbe_shape
+        point_key = self.field.removesuffix('_center').removesuffix('_plane')
+        if point_key.startswith('point_') or point_key in {'pinch','bend','twist'}:
+            s.active_point = point_key
+            if (s.dimension=='D3' and s.plane_mode and self.grip) or locked(s,point_key):
+                context.area.tag_redraw()
+                return {'FINISHED'}
         p=curve_tools.press_position(context,event)
         self.press=Vector((p.mouse_region_x,p.mouse_region_y))
+        self.tip=None
+        if self.field=='tip_offset':
+            if not cone_tip(root) or not self.grip:return {'CANCELLED'}
+            self.tip=TipDrag(context,root,self.press)
         scale=rect(context,root)[4]
         self.exact=(not self.grip and self.press.x>self.track_x+self.track_width-64*scale
                     and self.press.y>self.track_y+12*scale)
@@ -250,7 +510,7 @@ class BBE_OT_shape_drag(bpy.types.Operator):
             try:self.edit=Gesture(root,self.field)
             except (ValueError,RuntimeError) as error:
                 self.report({'WARNING'},str(error));return {'CANCELLED'}
-            self.bounds=limits(root.bbe_shape,self.field)
+            self.bounds=(0.,0.) if self.tip else limits(root.bbe_shape,self.field)
             self.track=not self.grip and abs(self.press.y-self.track_y)<=12*scale
             self.delta=Vector((1,0))
             self.rate=(self.bounds[1]-self.bounds[0])/max(100,self.track_width or 240*scale)
@@ -261,8 +521,18 @@ class BBE_OT_shape_drag(bpy.types.Operator):
                 a,b=project(Vector()),project(unit)
                 if a is not None and b is not None and (b-a).length>1:
                     self.delta=(b-a).normalized();self.rate=1/(b-a).length
+            if self.grip and self.field.endswith('_center'):
+                s=root.bbe_shape
+                axis=2 if s.dimension=='D3' else 1
+                unit=Vector();unit[axis]=(s.height if axis==2 else s.depth)/100
+                project=lambda co:location_3d_to_region_2d(context.region,context.space_data.region_3d,root.matrix_world @ co)
+                a,b=project(Vector()),project(unit)
+                self.delta=Vector((0,1))
+                if a is not None and b is not None and (b-a).length>.05:
+                    self.delta=(b-a).normalized();self.rate=1/(b-a).length
             self.pending=None;self.next_frame=0.
             self.timer=context.window_manager.event_timer_add(.025,window=context.window)
+            if self.tip:self.tip.hint(context)
             if self.track:self.queue(event,p.mouse_region_x,p.mouse_region_y)
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
@@ -277,6 +547,10 @@ class BBE_OT_shape_drag(bpy.types.Operator):
         bpy.app.timers.register(open_exact,first_interval=.01)
 
     def queue(self,event,x,y):
+        if self.tip:
+            delta=self.tip.offset(Vector((x,y)))
+            self.pending=self.edit.start+delta*(.1 if event.shift else 1)
+            return
         lo,hi=self.bounds
         if self.track and not event.shift:
             self.pending=lo+(hi-lo)*max(0,min(1,(x-self.track_x)/self.track_width))
@@ -285,13 +559,14 @@ class BBE_OT_shape_drag(bpy.types.Operator):
             self.pending=max(lo,min(hi,self.edit.start+dx*self.rate*(.1 if event.shift else 1)))
     def flush(self,force=False):
         if self.pending is None or (not force and time.perf_counter()<self.next_frame):return
-        if abs(get(self.edit.root.bbe_shape,self.field)-self.pending)<1e-6:
+        if difference(get(self.edit.root.bbe_shape,self.field),self.pending)<1e-6:
             self.pending=None
             return
         start=time.perf_counter()
         self.edit.preview(self.pending);self.pending=None
         self.next_frame=start+max(1/45,(time.perf_counter()-start)*1.8)
     def release(self,context):
+        if self.tip:context.area.header_text_set(None)
         if self.timer:
             context.window_manager.event_timer_remove(self.timer);self.timer=None
         context.area.tag_redraw()
@@ -302,10 +577,17 @@ class BBE_OT_shape_drag(bpy.types.Operator):
         if event.type in {'ESC','RIGHTMOUSE'}:
             self.cancel(context);return {'CANCELLED'}
         if not self.exact:
-            if event.type in {'MOUSEMOVE','INBETWEEN_MOUSEMOVE','LEFTMOUSE'}:
+            if self.tip and event.type in {'X','Y','Z'} and event.value=='PRESS' and not event.is_repeat:
+                axis='XYZ'.index(event.type)
+                self.tip.axis=None if self.tip.axis==axis else axis
+                self.tip.hint(context)
                 self.queue(event,event.mouse_region_x,event.mouse_region_y)
-            self.flush()
-            if self.field=='edge_quality':context.area.tag_redraw()
+            elif event.type in {'MOUSEMOVE','INBETWEEN_MOUSEMOVE','LEFTMOUSE'}:
+                self.queue(event,event.mouse_region_x,event.mouse_region_y)
+            try:self.flush()
+            except (ValueError, RuntimeError) as error:
+                self.release(context);self.report({'WARNING'},str(error));return {'CANCELLED'}
+            if self.tip or self.field=='edge_quality':context.area.tag_redraw()
         if event.type=='LEFTMOUSE' and event.value=='RELEASE':
             if self.exact:
                 self.open_number(context,self.edit_owner)
@@ -325,17 +607,87 @@ class BBE_OT_shape_action(bpy.types.Operator):
     bl_label='Shape Studio'
     bl_options={'UNDO'}
     action:StringProperty()
+    @classmethod
+    def description(cls,context,props):
+        if props.action=='RESTORE_PIECES':
+            return 'Restore all deleted pieces on this shape using its current part and layout. Omitted faces stay open'
+        return cls.bl_label
+
     def execute(self,context):
-        root=valid_root(context)
+        root=valid_root(context, blank_home=self.action in {'SHAPE','DEFORM'})
         if not root:return {'CANCELLED'}
+        if root.get(shape_blanks.BLANK) and self.action not in {
+                'SHAPE','DEFORM','HOME','MOVE','ROTATE','SCALE','RESET_TIP',
+                'ADD_PINCH','ADD_BEND','PREVIOUS_POINT','NEXT_POINT','LOCK_POINT','REMOVE_POINT',
+                'PICK_BEND','PICK_PINCH','PLANE_X','PLANE_Y','PLANE_BOTH','CENTERS','STRENGTH','PLANES'}:
+            return {'CANCELLED'}
         s=root.bbe_shape
         if self.action=='PRESETS':
             bpy.ops.bbe.open_menu('INVOKE_DEFAULT',menu='NEW_SHAPE')
+        elif self.action=='RESET_TIP':
+            if not cone_tip(root):return {'CANCELLED'}
+            try:
+                edit=Gesture(root,'tip_offset')
+                edit.preview(Vector())
+                edit.commit()
+            except (ValueError,RuntimeError) as error:
+                self.report({'WARNING'},str(error));return {'CANCELLED'}
+        elif self.action in {'ADD_PINCH','ADD_BEND'}:
+            effect = self.action[4:].lower()
+            centers = sorted([0, 100, getattr(s,effect+'_center'),
+                              *(p.center for p in s.deform_points if p.effect==effect)])
+            lo,hi = max(zip(centers,centers[1:]),key=lambda pair:pair[1]-pair[0])
+            point = s.deform_points.add()
+            point.effect, point.center = effect, (lo+hi)/2
+            s.active_point = 'point_'+str(len(s.deform_points)-1)
+            s.move_centers = True
+            s.plane_mode = False
+        elif self.action in {'PREVIOUS_POINT','NEXT_POINT'}:
+            keys = point_keys(s)
+            step = 1 if self.action=='NEXT_POINT' else -1
+            s.active_point = keys[(keys.index(s.active_point)+step)%len(keys)]
+        elif self.action=='LOCK_POINT':
+            key = s.active_point
+            if key.startswith('point_'):point_for(s,key).locked = not locked(s,key)
+            else:s['lock_'+key] = not locked(s,key)
+        elif self.action=='REMOVE_POINT':
+            key = s.active_point
+            if not key.startswith('point_') or locked(s,key):return {'CANCELLED'}
+            if get(s,key):
+                try:
+                    edit = Gesture(root,key)
+                    edit.preview(0)
+                    edit.commit()
+                except (ValueError,RuntimeError) as error:
+                    self.report({'WARNING'},str(error));return {'CANCELLED'}
+            effect = point_for(s,key).effect
+            s.deform_points.remove(int(key.split('_')[1]))
+            s.active_point = effect
+        elif self.action in {'PICK_BEND','PICK_PINCH'}:
+            s.active_point=self.action[5:].lower()
+        elif self.action.startswith('PLANE_'):
+            key = s.active_point
+            effect = point_for(s,key).effect if key.startswith('point_') else key
+            if effect not in {'bend','pinch'} or locked(s,key):return {'CANCELLED'}
+            field = key+('_plane' if effect=='bend' else '_axis')
+            value = {'PLANE_X':0 if effect=='bend' else 1,'PLANE_Y':90 if effect=='bend' else 2,'PLANE_BOTH':0}[self.action]
+            try:
+                edit = Gesture(root,field)
+                edit.preview(value)
+                edit.commit()
+            except (ValueError, RuntimeError) as error:
+                self.report({'WARNING'},str(error))
+                return {'CANCELLED'}
+        elif self.action in {'CENTERS','STRENGTH','PLANES'}:
+            s.plane_mode = self.action=='PLANES'
+            if s.plane_mode and s.active_point=='twist':
+                s.active_point='bend'
+            s.move_centers = self.action == 'CENTERS'
         elif self.action.startswith('BRUSH_'):
             s.sculpt_brush=self.action[6:]
         elif self.action in {'MORE','FEWER'}:
             s.sculpt_detail=self.action
-        elif self.action in {'SCULPT','HOME','SHAPE','DEFORM','PARTS','LAYOUT'}:
+        elif self.action in {'PROFILE','SCULPT','HOME','SHAPE','DEFORM','PARTS','LAYOUT'}:
             if self.action=='SCULPT':
                 try:shape_surface.begin(context,root)
                 except (ValueError,RuntimeError) as error:
@@ -356,18 +708,27 @@ class BBE_OT_shape_action(bpy.types.Operator):
                 saved={'CANCELLED'}
             if 'FINISHED' not in saved:
                 self.report({'WARNING'},'Tool choice applied for this session. Blender could not save preferences.')
+        elif self.action=='SEPARATE_COPIES':
+            try:
+                owners=shape_repair_copies.repair(root,context.active_object)
+            except ValueError as error:
+                self.report({'WARNING'},str(error))
+                return {'CANCELLED'}
+            shapes.choose(context,[owners[0]])
+            self.report({'INFO'},f'Separated {len(owners)} shapes. Each can now be edited independently.')
+            return {'FINISHED'}
         elif self.action=='ALL_PARTS':shapes.choose(context,[root])
         elif self.action=='WHOLE':shapes.choose(context,[root,*shapes.shape_parts(root)])
         elif self.action=='RESTORE_PIECES':
-            from . import shape_pieces
-            previous=root.get(shape_pieces.KEY)
-            if previous is not None:
-                del root[shape_pieces.KEY]
-                try:shapes.build(context,owner=root)
+            if s.dimension=='D3' or root.get(shape_pieces.KEY):
+                try:
+                    added=shapes.repopulate(context,root)
                 except (ValueError,RuntimeError) as error:
-                    root[shape_pieces.KEY]=previous
                     self.report({'WARNING'},str(error))
                     return {'CANCELLED'}
+                total=root['bbe_shape_count']
+                self.report({'INFO'},f'Repopulated shape · {added} added · {total} pieces total' if added
+                            else f'Shape complete · {total} pieces')
         elif self.action in {'offset','turn'}:s.piece_axes=self.action
         elif self.action=='DONE':shapes.choose(context,[])
         elif self.action in {'MOVE','ROTATE','SCALE'}:
@@ -375,7 +736,7 @@ class BBE_OT_shape_action(bpy.types.Operator):
             op={'MOVE':bpy.ops.transform.translate,'ROTATE':bpy.ops.transform.rotate,
                 'SCALE':bpy.ops.transform.resize}[self.action]
             op('INVOKE_DEFAULT')
-        context.area.tag_redraw()
+        if context.area:context.area.tag_redraw()
         return {'FINISHED'}
 
 
@@ -385,10 +746,10 @@ class BBE_OT_shape_part_id(bpy.types.Operator):
     bl_options={'UNDO'}
     part:StringProperty(name='Object ID',options={'SKIP_SAVE'})
     def invoke(self,context,event):
-        root=valid_root(context)
+        root=valid_root(context,parts_only=True)
         if not root:return {'CANCELLED'}
         # The update callback ignores the ID already applied to this shape.
-        context.window_manager.bbe_shape_part_input=root.bbe_shape.part_id
+        context.window_manager.bbe_shape_part_input='' if root.bbe_shape.tile_source else root.bbe_shape.part_id
         x,y,width,height,scale=rect(context,root)
         region=context.region
         right=x+width+8*scale
@@ -400,7 +761,7 @@ class BBE_OT_shape_part_id(bpy.types.Operator):
                                 anchor_x=round(region.x+right),anchor_y=round(region.y+y+height))
         return {'FINISHED'}
     def execute(self,context):
-        root=valid_root(context)
+        root=valid_root(context,parts_only=True)
         if not root:return {'CANCELLED'}
         part=self.part if self.properties.is_property_set('part') else context.window_manager.bbe_shape_part_input
         try:shapes.replace_part(context,root,part)
@@ -419,8 +780,8 @@ class VIEW3D_PT_bbe_shape_part_picker(bpy.types.Panel):
         col.prop(context.window_manager,'bbe_shape_part_input',text='Object ID')
         col.separator()
         col.operator_context='INVOKE_DEFAULT'
-        col.operator('bbe.shape_dropper',text='Pick in viewport',icon='EYEDROPPER')
-        col.operator('bbe.shape_assets',text='Pick in asset browser',icon='EYEDROPPER')
+        col.operator('bbe.shape_dropper',text='Pick part, group or prefab in viewport',icon='EYEDROPPER')
+        col.operator('bbe.shape_assets',text='Browse parts and prefabs',icon='EYEDROPPER')
 
 
 class BBE_OT_shape_layout(bpy.types.Operator):
@@ -436,6 +797,7 @@ class BBE_OT_shape_layout(bpy.types.Operator):
     pole_taper:FloatProperty(name='Pole taper',min=0,max=1,subtype='FACTOR')
     face:EnumProperty(name='Outside face',items=[(k,k.title(),'') for k in ('AUTO','+X','-X','+Y','-Y','+Z','-Z')])
     def keys(self,s):
+        if s.id_data.get(shape_blanks.BLANK):return shape_blank_edit.options(s)
         kind=s.outline if s.dimension=='D2' else s.shell
         keys=['detail','fit']
         if s.dimension=='D2' and not s.filled_2d:keys.append('flat')
@@ -457,6 +819,13 @@ class BBE_OT_shape_layout(bpy.types.Operator):
         root=valid_root(context)
         if not root:return {'CANCELLED'}
         s=root.bbe_shape
+        if root.get(shape_blanks.BLANK):
+            for key in self.keys(s):
+                if self.properties.is_property_set(key):
+                    try:shape_blank_edit.change_option(root,key,getattr(self,key))
+                    except (ValueError,RuntimeError) as error:
+                        self.report({'WARNING'},str(error));return {'CANCELLED'}
+            return {'FINISHED'}
         original={k:getattr(s,k) for k in self.keys(s)}
         for k in original:
             if self.properties.is_property_set(k):setattr(s,k,getattr(self,k))
@@ -484,10 +853,12 @@ def layout_rows(s):
 def needs_first_fill(root):
     # A saved pre-fill shape may already have its individual pieces shrunk.
     s=root.bbe_shape
-    return s.fill_gaps and s.fit and 'bbe_shape_fill_scale' not in root and abs(s.size-1)>.00001
+    return shape_layout.pending_turn(root) or shape_deform.needs_cone_fill(root) or (
+        s.fill_gaps and s.fit and 'bbe_shape_fill_scale' not in root and abs(s.size-1)>.00001)
 
 
 def dimension_options(s):
+    if s.id_data.get(shape_blanks.BLANK):return shape_blank_edit.options(s)
     return [key for key in layout_rows(s) if key not in {'detail','face'} and not (key=='fit' and s.fill_gaps and s.fit)]
 
 
@@ -502,7 +873,15 @@ class BBE_OT_shape_option(bpy.types.Operator):
         if props.field=='face':return 'Previous outside face' if props.step<0 else 'Next outside face'
         if props.field=='filled_2d':return 'Build the perimeter or cover the whole plane with the selected part'
         if props.field=='preserve_edges':return 'Fit parts inside the shell edges. Switch off for the overlapping layout'
-        if props.field=='fill_gaps':return 'Refill the surface when piece scale changes. Switch off to resize the existing pieces and leave space between them'
+        if props.field=='fill_gaps':
+            root=valid_root(context)
+            if root and shape_deform.needs_cone_fill(root):
+                return 'Apply the current bends and refill the cone wall'
+            if root and cone_tip(root):
+                return 'Refit the walls on release after bending, dragging the tip, or changing piece size or rotation'
+            if root and shape_layout.pending_turn(root):
+                return 'Refill this shape using the current piece rotation'
+            return 'Refill on release after resizing pieces or rotating them around local Z on a 3D shell. Switch off to keep the current layout'
         return cls.bl_label
     def invoke(self,context,event):
         root=valid_root(context)
@@ -518,6 +897,13 @@ class BBE_OT_shape_option(bpy.types.Operator):
         root=valid_root(context)
         if not root:return {'CANCELLED'}
         s=root.bbe_shape;k=self.field
+        if root.get(shape_blanks.BLANK):
+            if k not in shape_blank_edit.options(s):return {'CANCELLED'}
+            value = getattr(s,k) + self.step * (1 if k=='sides' else .05)
+            try:shape_blank_edit.change_option(root,k,value)
+            except (ValueError,RuntimeError) as error:
+                self.report({'WARNING'},str(error));return {'CANCELLED'}
+            return {'FINISHED'}
         if k in {'filled_2d','preserve_edges'}:
             if k=='filled_2d' and s.dimension!='D2' or k=='preserve_edges' and (s.dimension!='D3' or s.shell not in shape_layout.FACETED):
                 return {'CANCELLED'}
@@ -561,26 +947,29 @@ class BBE_OT_shape_option(bpy.types.Operator):
 
 class BBE_GT_shape_grip(bpy.types.Gizmo):
     bl_idname='BBE_GT_shape_grip'
-    __slots__=('label','scale','shader')
+    __slots__=('label','scale','shader','tip')
     def setup(self):
         import gpu
         self.shader=gpu.shader.from_builtin('UNIFORM_COLOR')
-        self.scale=1.;self.label=''
+        self.scale=1.;self.label='';self.tip=False
     def draw(self,context):
         x,y=self.matrix_basis.translation[:2];s=self.scale
-        color=widgets.TEXT if self.is_highlight or self.is_modal else widgets.CYAN
+        accent=(1.,.70,.22,1.) if self.tip else widgets.CYAN
+        color=widgets.TEXT if self.is_highlight or self.is_modal else accent
         with widgets.canvas(context):
-            widgets.disc(self.shader,x,y,8*s,widgets.INK)
-            widgets.disc(self.shader,x,y,6*s,color)
-            widgets.disc(self.shader,x,y,3*s,widgets.HEADER)
+            radius=(9 if self.tip else 6)*s
+            widgets.disc(self.shader,x,y,radius+2*s,widgets.INK)
+            widgets.disc(self.shader,x,y,radius,color)
+            widgets.disc(self.shader,x,y,radius*.5,widgets.HEADER)
             import blf
             blf.size(0,11*s)
             width=blf.dimensions(0,self.label)[0]+10*s
-            widgets.rounded(self.shader,x+9*s,y-9*s,width,18*s,5*s,widgets.INK)
-            widgets.text(i18n.interface(self.label),x+14*s,y-4*s,11*s,widgets.TEXT)
+            left=x+radius+3*s
+            widgets.rounded(self.shader,left,y-9*s,width,18*s,5*s,widgets.INK)
+            widgets.text(i18n.interface(self.label),left+5*s,y-4*s,11*s,widgets.TEXT)
     def draw_select(self,context,select_id):pass
     def test_select(self,context,location):
-        return 0 if (Vector(location)-self.matrix_basis.translation.xy).length<11*self.scale else -1
+        return 0 if (Vector(location)-self.matrix_basis.translation.xy).length<(14 if self.tip else 11)*self.scale else -1
 
 
 class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
@@ -593,7 +982,8 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
     button=curve_tools.BBE_GGT_curve_controls.button
     @classmethod
     def poll(cls,context):
-        return valid_root(context) is not None
+        from . import shape_bend_ui
+        return not shape_bend_ui.picking(context.area) and valid_root(context) is not None
     def setup(self,context):
         self.brush=self.gizmos.new('BBE_GT_shape_brush')
         self.brush.target_set_operator('bbe.shape_stroke')
@@ -630,18 +1020,25 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
         tab='SHAPE' if s.studio_tab=='LAYOUT' else s.studio_tab
         native=shapes.native_pieces(context,root)
         header=row([('SHAPE STUDIO','bbe.shape_card_move',{},'SHAPE_HEADER')],39)[0]
-        title=shape_layout.LABELS.get(root.get('bbe_shape_kind'),root.name)
+        from_blank = bool(root.get(shape_blanks.SOURCES) and root.get(shape_surface.KEY))
+        title='Sculpted shell' if from_blank else shape_layout.LABELS.get(root.get('bbe_shape_kind'),root.name)
+        if root.get(shape_blanks.BLANK):title=root.name.removeprefix('Blank | ')[:28]
         pending=root.get('bbe_sculpt_pending')
         self.brush.hide=tab!='SCULPT' or bool(pending) or not root.get(shape_surface.DRAFT)
-        page={'SCULPT':'Sculpt','HOME':'','SHAPE':'Dimensions','DEFORM':'Deform','PARTS':'Pieces','LAYOUT':'Dimensions'}[tab]
-        header.subtitle=' · '.join(filter(None,(i18n.interface(page), i18n.interface(title), i18n.interface("{count} parts").format(count=root.get("bbe_shape_count", 0)))))
+        page={'PROFILE':'Edit outline','SCULPT':'Sculpt','HOME':'','SHAPE':'Dimensions','DEFORM':'Deform','PARTS':'Pieces','LAYOUT':'Dimensions'}[tab]
+        header.subtitle=' · '.join(filter(None,(i18n.interface(page), i18n.interface(title), i18n.interface("{count} parts").format(count=root.get("bbe_shape_count", 0)*(s.tile_source.get('part_count',1) if s.tile_source else 1)))))
+        if tab=='HOME' and shape_layers.KEY in root:
+            header.subtitle+=' · '+i18n.interface('Merged')
+        if tab=='HOME' and shape_match.KEY in root:
+            header.subtitle+=' · '+i18n.interface('Matched')
         if tab=='SCULPT':
             import json
             header.subtitle=(f'Tile preview · {json.loads(pending)["count"]} pieces' if pending else 'Sculpt surface · tiles generated on preview')
         if tab=='HOME':
-            part=(s.part_id,'bbe.shape_part_id',{},'STUDIO_PART')
-            thumb=(s.part_id,'bbe.shape_part_id',{},'ASSET_PREVIEW')
-            if s.dimension=='D3':
+            part=(s.tile_source['bbe_tile_label'] if s.tile_source else s.part_id,'bbe.shape_part_id',{},'STUDIO_PART')
+            thumb=((s.tile_source['bbe_tile_kind'],'bbe.shape_part_id',{},'BUTTON') if s.tile_source
+                   else (s.part_id,'bbe.shape_part_id',{},'ASSET_PREVIEW'))
+            if s.dimension=='D3' and not from_blank:
                 tile=row([thumb,part,('Populate shell faces','bbe.shape_faces',{'part_face':False},'FACE_PREVIEW')],55,(55,107,118))[2]
                 tile.subtitle=s.shell
             else:row([thumb,part],55,(55,229))
@@ -657,7 +1054,9 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
                 mode=[(label,'bbe.shape_option',{'field':'filled_2d','step':step},
                       'STUDIO_ACTIVE' if s.filled_2d==(step>0) else 'STUDIO_LINK')
                      for label,step in (('Outline',-1),('Fill',1))]
-                row([*mode,(i18n.interface('Part limit')+f'   {s.part_limit}','bbe.shape_exact',{'field':'part_limit'},'PRIMARY')],widths=(80,75,125))
+                budget=(i18n.interface('Part limit')+f'   {s.part_limit}','bbe.shape_exact',{'field':'part_limit'},'PRIMARY')
+                if shape_layers.KEY in root:row([budget])
+                else:row([*mode,budget],widths=(80,75,125))
             elif s.shell in shape_layout.FACETED:
                 switch=row([('Preserve edges','bbe.shape_option',{'field':'preserve_edges','step':1},'SWITCH')])[0]
                 switch.enabled=s.preserve_edges and s.fit
@@ -670,6 +1069,35 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
                     row([action(k.title(),'BRUSH_'+k,s.sculpt_brush==k) for k in keys])
             else:
                 row([('Keep sculpting','bbe.sculpt_surface',{'action':'RESUME'},'STUDIO_LINK')])
+        if tab=='PROFILE':
+            shape_profile.controls(row,root)
+        if tab=='DEFORM':
+            key = s.active_point
+            controls=[('+ Pinch','bbe.shape_action',{'action':'ADD_PINCH'},'BUTTON'),
+                      ('+ Bend','bbe.shape_action',{'action':'ADD_BEND'},'BUTTON')]
+            if key.startswith('point_') and not locked(s,key):
+                controls.append(action('Remove point','REMOVE_POINT'))
+            row(controls)
+            if individual_controls(s):
+                lock_label = ('Unlock ' if locked(s,key) else 'Lock ') + point_label(s,key)
+                row([action('Previous','PREVIOUS_POINT'),action(lock_label,'LOCK_POINT',locked(s,key)),
+                     action('Next','NEXT_POINT')],widths=(70,134,76))
+            planes = s.dimension=='D3' and s.plane_mode
+            modes = [action('Strength','STRENGTH',not planes and not s.move_centers),
+                     action('Centers','CENTERS',s.move_centers)]
+            if s.dimension=='D3':modes.append(action('Planes','PLANES',planes))
+            row(modes)
+            if planes:
+                effect = point_for(s,key).effect if key.startswith('point_') else key
+                if not individual_controls(s):
+                    row([action('Bend','PICK_BEND',effect=='bend'),
+                         action('Pinch','PICK_PINCH',effect=='pinch')])
+                label = plane_label(s,key)
+                if label and not locked(s,key):
+                    choices = [action('XZ','PLANE_X',label=='XZ'),action('YZ','PLANE_Y',label=='YZ')]
+                    choices.append(action('Both','PLANE_BOTH',label=='Both') if effect=='pinch' else
+                                   (f'{get(s,key+"_plane"):.1f}°','bbe.shape_exact',{'field':key+'_plane'},'BUTTON'))
+                    row(choices)
         if tab=='PARTS':
             switch=row([('Use Blender Tools','bbe.shape_action',{'action':'NATIVE'},'SWITCH')])[0]
             switch.enabled=native;switch.value='On' if native else 'Off'
@@ -678,13 +1106,14 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
         for field in fields(s):
             value=get(s,field);lo,hi=limits(s,field)
             top-=40*scale;left=x+12*scale;ww=w-24*scale
-            g=self.button(idx,LABELS[field],'bbe.shape_drag',left,top,ww,
+            g=self.button(idx,point_label(s,field),'bbe.shape_drag',left,top,ww,
                 {'field':field,'track_x':left+6*scale,'track_width':ww-12*scale,'track_y':top+10*scale,'grip':False},
                 style='SLIDER',height=40)
             # Gizmos otherwise inherit the last invocation's unset default after a grip drag.
             self.button_ops[idx][1].grip=False
-            g.value=(f'{value:.0f}' if field=='sculpt_count' else f'{value:.1f}°' if field in {'twist','bend'} or field.startswith('turn_')
-                     else f'{value:.0f}%' if field=='pinch' else f'{value:.1f}%' if field=='edge_quality' else f'{value:.2f}')
+            unit_field = point_for(s,field).effect if field.startswith('point_') and not field.endswith('_center') else field
+            g.value=(f'{value:.2f} mm' if field=='layer_gap' else f'{value:.0f}' if field=='sculpt_count' else f'{value:.1f}°' if unit_field in {'twist','bend','bend_plane'} or field.startswith('turn_')
+                     else f'{value:.0f}%' if unit_field=='pinch' or field.endswith('_center') else f'{value:.1f}%' if field=='edge_quality' else f'{value:.2f}')
             g.fraction=max(0,min(1,(value-lo)/(hi-lo)))
             idx+=1;top-=3*scale
         if tab=='SHAPE':
@@ -704,17 +1133,42 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
             pending=needs_first_fill(root)
             switch.enabled=filled and not pending
             switch.value='Apply' if pending else 'On' if filled else 'Off'
+        openings=bool(root.get(shape_pieces.KEY))
+        repopulate=('Repopulate shape','bbe.shape_action',{'action':'RESTORE_PIECES'},'PRIMARY' if openings else 'BUTTON')
         if tab=='HOME':
             selection=[action('Select whole shape','WHOLE')]
-            if root.get('bbe_shape_removed_pieces'):selection.append(action('Restore pieces','RESTORE_PIECES'))
+            if s.dimension=='D3':selection.append(repopulate)
+            elif openings:selection.append(action('Restore pieces','RESTORE_PIECES'))
+            if s.dimension=='D2' and shape_match.KEY in root:
+                selection.append(('Flatten','bbe.match_curve',{'flatten':True},'STUDIO_LINK'))
+            if shape_repair_copies.needs_repair(root):
+                row([('Separate Copies','bbe.shape_action',{'action':'SEPARATE_COPIES'},'PRIMARY')])
             row(selection)
+            if s.dimension=='D3':
+                row([('Surface Grid','bbe.bend_existing_parts',{},'PRIMARY'),
+                     ('Add blank…','bbe.blank_menu',{},'BUTTON')])
+            if s.dimension=='D2':
+                tools=[]
+                if shape_profile.ellipse_layers(root):
+                    tools.append(('Edit Outline','bbe.shape_action',{'action':'PROFILE'},'BUTTON'))
+                if can_merge(root):
+                    tools.append(('Merge Shapes','bbe.merge_shapes',{},'BUTTON'))
+                clip=clip_action(context,root)
+                if clip:tools.append((clip,'bbe.shape_depth_view',{},'BUTTON'))
+                if tools:row(tools)
             row([action('Dimensions','SHAPE'),action('Deform','DEFORM'),action('Pieces','PARTS')])
             bottom=[action('New shape…','PRESETS')]
             if s.dimension=='D3':bottom.append(action('Sculpt','SCULPT'))
-            row([*bottom,action('Done','DONE')])
+            else:bottom.append(('Match Curve','bbe.match_curve',{'flatten':False},'PRIMARY'))
+            row([*bottom,action('Done','DONE')],widths=(108,99,73) if s.dimension=='D2' else None)
         else:
-            if tab=='SHAPE':row([action('Move shape','MOVE'),action('Rotate','ROTATE'),action('Scale','SCALE')])
+            if tab=='SHAPE':
+                scale_button=(('Scale','bbe.shape_exact',{'field':'parent_size'},'STUDIO_LINK')
+                              if shape_match.KEY in root else action('Scale','SCALE'))
+                row([action('Move shape','MOVE'),action('Rotate','ROTATE'),scale_button],widths=(112,86,82))
             back=[action('‹  Home','HOME')]
+            if tab=='PARTS' and s.dimension=='D3':back.append(repopulate)
+            if tab=='DEFORM' and cone_tip(root) and any(s.tip_offset):back.append(action('Reset tip','RESET_TIP'))
             if tab=='SCULPT' and root.get(shape_surface.DRAFT):
                 back=[('Cancel','bbe.sculpt_surface',{'action':'CANCEL'},'STUDIO_LINK'),
                       ('Apply tiles' if pending else 'Preview tiles','bbe.sculpt_surface',{'action':'APPLY' if pending else 'PREVIEW'},'PRIMARY')]
@@ -727,6 +1181,15 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
         self.card.children=tuple(self.buttons)
         hint=('Select pieces and use your Blender transform tool' if native else 'Release to refill · Click a value to type' if tab in {'HOME','PARTS'} and s.fill_gaps and s.fit
               else 'Click a value to type' if tab!='LAYOUT' else 'Settings for this shape')
+        if tab=='HOME' and shape_match.KEY in root:hint='Match again after moving the shape'
+        if tab=='PROFILE':hint='Drag a corner · Shift for fine control'
+        if tab=='DEFORM' and s.dimension=='D3' and s.plane_mode:
+            hint='Pick a bend or pinch · Planes use local axes'
+        elif tab=='DEFORM':hint=('Drag a handle along the shape or type a percentage' if s.move_centers else 'Click a point to select it. Drag to adjust strength.')
+        if tab in {'HOME','DEFORM'} and cone_tip(root) and not (tab=='DEFORM' and s.plane_mode):
+            hint='Drag Tip to bend · X/Y/Z constrain · Esc cancels'
+        if tab in {'HOME','PARTS'} and s.dimension=='D3' and openings:
+            hint='Repopulate restores all deleted pieces'
         if tab=='SCULPT':
             hint='Review tiles · Apply or keep sculpting' if pending else 'Drag surface · Esc cancels stroke'
         if tab=='SCULPT' and not pending and s.sculpt_brush=='GRAB':hint='Drag to grab · Ctrl-drag for depth'
@@ -734,20 +1197,42 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
         self.draw_grips(context,root,x,y,w,h,scale)
     def draw_grips(self,context,root,x,y,w,h,scale):
         s=root.bbe_shape
-        if s.studio_tab in {'HOME','PARTS','SCULPT'}:
+        if s.studio_tab in {'HOME','PARTS','SCULPT','PROFILE'}:
             handles=[]
         elif s.studio_tab in {'SHAPE','LAYOUT'}:
             handles=[('width',(s.width/2,0,0)),('depth',(0,s.depth/2,0))]
             if s.dimension=='D3':handles.append(('height',(0,0,s.height/2)))
         else:
             high=s.height/2 if s.dimension=='D3' else s.depth/2
-            handles=[('pinch',(s.width/2,0,0)),
-                     ('bend',(0,0,high) if s.dimension=='D3' else (0,high,0)),
-                     ('twist',(s.width*.28,0,high*.75) if s.dimension=='D3' else (s.width*.28,high*.75,0))]
-        if handles and (s.bend or s.twist or s.pinch):
+            handles=[]
+            for key in point_keys(s):
+                effect = point_for(s,key).effect if key.startswith('point_') else key
+                across = {'pinch':.5,'bend':-.5,'twist':.22}[effect]
+                height=high*(get(s,key+'_center')/50.-1)
+                if s.dimension=='D3':
+                    angle = 0.
+                    if effect=='bend':
+                        angle = math.radians(get(s,key+'_plane'))
+                    elif effect=='pinch' and get(s,key+'_axis')==2:
+                        angle = math.pi/2
+                    point=(across*s.width*math.cos(angle),across*s.depth*math.sin(angle),height)
+                else:
+                    point=(across*s.width,height,0)
+                handles.append((key+'_center' if s.move_centers else key,point))
+        if s.studio_tab in {'HOME','DEFORM'} and cone_tip(root):
+            handles.insert(0,('tip_offset',(0,0,s.height/2)))
+        if handles and (shape_deform.is_deformed(s) or shape_match.KEY in root):
             import numpy as np
             labels,points=zip(*handles)
-            handles=list(zip(labels,shape_deform.map_points(np.array(points,dtype=float),s)))
+            points=shape_deform.map_points(np.array(points,dtype=float),s)
+            if shape_match.KEY in root:
+                points,_=shape_match.transport(points,shape_match.curvature_at_scale(root[shape_match.KEY],s))
+            handles=list(zip(labels,points))
+        while len(self.grips)<len(handles):
+            g=self.gizmos.new('BBE_GT_shape_grip')
+            op=g.target_set_operator('bbe.shape_drag')
+            op.grip=True
+            self.grips.append((g,op))
         for i,(g,op) in enumerate(self.grips):
             pos=None
             if i<len(handles):
@@ -756,17 +1241,55 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
             hidden=(pos is None or (x<=pos.x<=x+w and y<=pos.y<=y+h))
             if g.hide!=hidden:g.hide=hidden
             if not hidden:
-                g.scale=scale;g.label=LABELS[field];op.field=field
+                g.scale=scale
+                g.tip=field=='tip_offset'
+                key=field.removesuffix('_center')
+                prefix = '> ' if individual_controls(s) and key==s.active_point else ''
+                plane = plane_label(s,key) if s.studio_tab=='DEFORM' and s.dimension=='D3' and key!='tip_offset' else ''
+                g.label=prefix+point_label(s,field)+(' · '+plane if plane else '')+(' (locked)' if locked(s,key) else '')
+                op.field=field
                 g.matrix_basis=Matrix.Translation((pos.x,pos.y,0))
 
 
-CLASSES=(*shape_sculpt.CLASSES,VIEW3D_PT_bbe_shape_part_picker,shape_faces.BBE_OT_shape_faces,BBE_OT_shape_card_move,BBE_OT_shape_exact,BBE_OT_shape_drag,BBE_OT_shape_action,
-         BBE_OT_shape_part_id,BBE_OT_shape_layout,BBE_OT_shape_option,BBE_GT_shape_grip,BBE_GGT_shape_studio)
+class VIEW3D_PT_bbe_blank_shapes(bpy.types.Panel):
+    bl_label = 'Build with blanks'
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'WINDOW'
+    bl_ui_units_x = 22
+
+    def draw(self,context):
+        ui = i18n.localized_layout(self.layout)
+        ui.label(text='Add an empty form at the cursor',icon='PIVOT_CURSOR')
+        grid = ui.grid_flow(row_major=True,columns=3,even_columns=True,even_rows=True,align=True)
+        grid.scale_y = 1.5
+        grid.operator_context = 'EXEC_DEFAULT'
+        for kind,label in shape_blanks.KINDS:
+            op = grid.operator('bbe.add_blank',text='Wedge' if kind=='WEDGE' else label.replace(' spheroid',''),icon_value=shapes.preview_icon(kind))
+            op.kind = kind
+        ui.label(text='Move and sculpt first. Merge before populating.')
+
+
+class BBE_OT_blank_menu(bpy.types.Operator):
+    bl_idname = 'bbe.blank_menu'
+    bl_label = 'Add blank'
+    bl_description = 'Build and merge editable 3D forms before adding any game parts'
+
+    def invoke(self,context,event):
+        bpy.ops.bbe.custom_menu('INVOKE_DEFAULT',menu='PANEL:VIEW3D_PT_bbe_blank_shapes',
+                                 anchor_x=event.mouse_x,anchor_y=event.mouse_y)
+        return {'FINISHED'}
+
+    def execute(self,context):
+        return bpy.ops.bbe.custom_menu('INVOKE_DEFAULT',menu='PANEL:VIEW3D_PT_bbe_blank_shapes')
+
+
+CLASSES=(*shape_blanks.CLASSES,VIEW3D_PT_bbe_blank_shapes,BBE_OT_blank_menu,*shape_blank_ui.CLASSES,BBE_OT_shape_depth_view,shape_layers.BBE_OT_merge_shapes,shape_match.BBE_OT_match_curve,*shape_sculpt.CLASSES,VIEW3D_PT_bbe_shape_part_picker,shape_faces.BBE_OT_shape_faces,BBE_OT_shape_card_move,BBE_OT_shape_exact,BBE_OT_shape_drag,BBE_OT_shape_action,
+         BBE_OT_shape_part_id,BBE_OT_shape_layout,BBE_OT_shape_option,BBE_GT_shape_grip,*shape_profile.CLASSES,BBE_GGT_shape_studio)
 
 def apply_typed_part(wm,context):
-    root=valid_root(context)
+    root=valid_root(context,parts_only=True)
     part=wm.bbe_shape_part_input.strip().upper().lstrip('^')
-    if not root or part==root.bbe_shape.part_id:return
+    if not root or not part or (not root.bbe_shape.tile_source and part==root.bbe_shape.part_id):return
     window,area=context.window,context.area
     if not area or area.type!='VIEW_3D':return
     def apply():
@@ -786,6 +1309,8 @@ def apply_typed_part(wm,context):
 
 
 def register():
+    from . import shape_bend_ui
+    shape_bend_ui.register()
     for cls in CLASSES:bpy.utils.register_class(cls)
     bpy.types.WindowManager.bbe_shape_part_input=StringProperty(name='Object ID',description='Type an NMS Object ID and press Enter to use it',options={'SKIP_SAVE'},update=apply_typed_part)
     bpy.app.handlers.load_pre.append(shape_faces.close_all)
@@ -793,6 +1318,8 @@ def register():
     bpy.app.handlers.depsgraph_update_post.append(shapes.shape_selection_changed)
 
 def unregister():
+    from . import shape_bend_ui
+    shape_bend_ui.unregister()
     bpy.app.handlers.depsgraph_update_post.remove(shapes.shape_selection_changed)
     if bpy.app.timers.is_registered(shapes.select_clicked_shape):bpy.app.timers.unregister(shapes.select_clicked_shape)
     bpy.app.handlers.load_pre.remove(shapes.stop_viewport_picks)
@@ -802,4 +1329,5 @@ def unregister():
     del bpy.types.WindowManager.bbe_shape_part_input
     for cls in reversed(CLASSES):bpy.utils.unregister_class(cls)
     _anchors.clear()
+    _clip_ends.clear()
 

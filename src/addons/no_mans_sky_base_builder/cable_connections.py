@@ -11,7 +11,7 @@ from functools import lru_cache
 import bpy
 from bpy.app.handlers import persistent
 from mathutils import Matrix, Vector
-from .utils import mirror_pivot
+from .utils import curve_pivot
 
 POWER = 'U_POWERLINE'
 TELEPORT = 'U_PORTALLINE'
@@ -72,15 +72,14 @@ def local_sockets(obj, kind):
     if obj.get('rig_item'):
         return {'ENDPOINT': Vector()} if obj.get('bbe_cable_kind', POWER) == kind else {}
     if kind == SUPPLY:
-        offset = mirror_pivot.pivot(pid) if mirror_pivot.is_normalized(obj) else Vector()
+        offset = curve_pivot.native_local_offset(obj)
         return {key: Vector(point) + offset for key, point in _supply_points().get(pid, {}).items()}
     if kind == BYTEBEAT:
         position = BEAT_SOCKETS.get(pid)
         if position is None:
             return {}
         point = Vector(position)
-        if mirror_pivot.is_normalized(obj):
-            point += mirror_pivot.pivot(pid)
+        point += curve_pivot.native_local_offset(obj)
         return {'BYTEBEAT_A': point}
     if pid in SRT_IDS:
         if kind == TELEPORT:
@@ -89,14 +88,14 @@ def local_sockets(obj, kind):
             points = {'POWER_A': Vector((0, .606372, -1.495064))}
         else:
             return {}
-        if mirror_pivot.is_normalized(obj):
-            points = {k: v + mirror_pivot.pivot(pid) for k, v in points.items()}
+        offset = curve_pivot.native_local_offset(obj)
+        points = {k: v + offset for k, v in points.items()}
         return points
     if kind == TELEPORT or pid in KINDS:
         return {}
     # Reading the static table avoids constructing wrappers (which can change
     # materials/caches) every time the viewport redraws.
-    offset = mirror_pivot.pivot(pid) if mirror_pivot.is_normalized(obj) else Vector()
+    offset = curve_pivot.native_local_offset(obj)
     return {key: value + offset for key, value in _power_points(pid).items()}
 
 
@@ -205,7 +204,26 @@ def set_bytebeat_width(cable, width):
             cable.scale.x = cable.scale.y = width
 
 
-def bind(control, obj, key, kind):
+def rebind_centered_devices(objects):
+    """Refresh existing socket drivers after the owning display origin moves."""
+    devices = {obj for obj in objects if obj.get('ObjectID')}
+    if not devices:
+        return 0
+    updated = 0
+    users = bpy.data.user_map(subset=devices, value_types={'OBJECT'})
+    for device, controls in users.items():
+        for control in controls:
+            key = control.get('bbe_socket_key')
+            if not key or not control.get('rig_item') or attached_device(control) != device:
+                continue
+            kind = control.get('bbe_cable_kind', POWER)
+            if kind in KINDS and key in local_sockets(device, kind):
+                bind(control, device, key, kind, refresh_width=False)
+                updated += 1
+    return updated
+
+
+def bind(control, obj, key, kind, *, refresh_width=True):
     point = local_sockets(obj, kind)[key]
     control['snapped_to'] = obj.name
     control['bbe_socket_key'] = key
@@ -227,7 +245,7 @@ def bind(control, obj, key, kind):
             var.targets[0].data_path = f'matrix_world[{col}][{axis}]'
         driver.expression = '+'.join(f'm{col}*{float(value)!r}'
                                      for col, value in enumerate((*point, 1)))
-    if kind == BYTEBEAT and control.get('power_line'):
+    if refresh_width and kind == BYTEBEAT and control.get('power_line'):
         # A shared junction can drive several spans. Newly created controls
         # acquire their first wire in build_rig, which also applies this rule.
         for wire in bpy.data.user_map(subset={control}, value_types={'OBJECT'}).get(control, ()):

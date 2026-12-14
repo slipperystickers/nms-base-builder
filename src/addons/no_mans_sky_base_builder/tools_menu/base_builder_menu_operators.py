@@ -16,7 +16,7 @@ from .. import builder_v2
 from ..group import Group
 from ..part import Part
 from ..part_overrides.fossil_models import resolve_model_id
-from ..utils import materials_v2
+from ..utils import materials_v2, curve_pivot
 
 
 def _addon_module():
@@ -137,7 +137,7 @@ def _switch_scene_parts(context, target_high_res, proxy_cache, progress=None):
                 missing += 1
                 continue
 
-            source_object.data = new_mesh
+            curve_pivot.assign_mesh(source_object, new_mesh, proxy_cache)
             to_colour.append((source_object, user_data))
         else:
             if not builder_v2.apply_proxy_mesh(

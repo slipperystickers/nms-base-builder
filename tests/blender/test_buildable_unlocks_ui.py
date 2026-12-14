@@ -92,6 +92,34 @@ try:
     assert ui._matches(state.items[2], state)
     state.search = ''; state.category = 'Expedition'
     assert ui._matches(state.items[3], state) and not ui._matches(state.items[0], state)
+    catalogue['items'].append(dict(id='STATUE', name='Special Statue', kind='Product',
+        category='Expedition', unlock_field='KnownProducts', account_field='UnlockedSeasonRewards',
+        account_id='STATUE_REWARD'))
+    ui._populate(bpy.context)
+    groups = ui.bulk_groups(state)
+    assert [r.item_id for r in groups['SAVE']] == ['WALL','TECH']
+    assert [r.item_id for r in groups['ACCOUNT']] == ['SPECIAL','STATUE']
+    assert state.items[-1].scope == 'Save + account'
+    state.currencies[0].selected = True
+    state.currencies[0].amount = '123'
+    state.tab = 'Blueprints'
+    state.category = 'Construction'
+    toggle = bpy.ops.bbe.buildable_unlock_select
+    assert ui.bulk_state([]) == 'EMPTY'
+    assert toggle(scope='MATCHES') == {'FINISHED'}
+    assert {r.item_id for r in state.items if r.selected} == {'WALL'}
+    assert ui.bulk_state(groups['SAVE']) == 'PARTIAL'
+    assert toggle(scope='SAVE') == {'FINISHED'}
+    assert ui.bulk_state(groups['SAVE']) == 'ALL' and ui.bulk_state(groups['ACCOUNT']) == 'EMPTY'
+    ui.set_bulk(state.items, True)
+    ui.set_bulk(state.items, True)
+    assert {r.item_id for r in state.items if r.selected} == {'WALL','TECH','SPECIAL','STATUE'}
+    assert toggle(scope='SAVE') == {'FINISHED'}
+    assert ui.bulk_state(groups['SAVE']) == 'EMPTY' and ui.bulk_state(groups['ACCOUNT']) == 'ALL'
+    assert toggle(scope='ACCOUNT') == {'FINISHED'} and not any(r.selected for r in state.items)
+    assert toggle(scope='ACCOUNT') == {'FINISHED'}
+    assert [r.item_id for r in state.items if r.selected] == ['SPECIAL','STATUE']
+    assert ui._currency_selection(state) == {'Units':123}
     # Exercise all native catalogue rows in RNA, including independent origin
     # filtering and Select Filtered. This does not open or write save files.
     catalogue = ui.core.load_catalogue()
@@ -103,7 +131,8 @@ try:
     ui._GROUPS = [('ALL', 'All Item Groups', '')] + [(v, v, '') for v in sorted({i['category'].split(' / ', 1)[0] for i in catalogue['items']})]
     ui._ORIGINS = [('ALL', 'All Origins', ''), ('Expedition', 'Expedition', ''), ('Quicksilver', 'Quicksilver', ''), ('Twitch reward', 'Twitch reward', '')]
     state.category = 'ALL'; state.origin = 'ALL'; ui._populate(bpy.context)
-    assert len(state.items) == catalogue['coverage']['item_count']
+    assert len(state.items) == len(catalogue['items'])
+    assert sum(r.section != 'Progression' for r in state.items) == catalogue['coverage']['item_count']
     bpy.ops.bbe.buildable_unlock_select(select=True)
     assert sum(r.selected for r in state.items) == catalogue['coverage']['learnable_count']
     bpy.ops.bbe.buildable_unlock_select(select=False)

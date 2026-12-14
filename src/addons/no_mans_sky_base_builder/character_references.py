@@ -197,10 +197,9 @@ def add(context, identifier):
         selected.select_set(False)
     obj.select_set(True)
     context.view_layer.objects.active = obj
-    if detailed and context.area and context.area.type == 'VIEW_3D':
-        shading = context.area.spaces.active.shading
-        if pose != 'CHAIR' or shading.type == 'SOLID':
-            shading.type = 'MATERIAL'
+    # Like the chair picker, Seated in Chair respects the current viewport shading.
+    if pose != 'CHAIR' and detailed and context.area and context.area.type == 'VIEW_3D':
+        context.area.spaces.active.shading.type = 'MATERIAL'
     return obj
 
 

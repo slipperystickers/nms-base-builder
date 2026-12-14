@@ -15,7 +15,7 @@ from mathutils import Matrix
 
 from . import part, preset, group
 from .part_overrides import parts_override
-from .utils import blend_utils, dictionary
+from .utils import blend_utils, dictionary, curve_pivot
 
 
 def native_placeable_objects(objects, bubble_hints=None, *, for_save=False):
@@ -204,7 +204,7 @@ class Builder(object):
         return item
 
     @staticmethod
-    def _swap_mesh_for_twin(part_object, twin_id, flip_axis):
+    def _swap_mesh_for_twin(part_object, twin_id, flip_axis, centered_meshes=None):
         """Point the object at its mirrored/flipped counterpart's mesh.
 
         This used to be a single `part_object.data.transform(scale -1)`, which
@@ -224,28 +224,37 @@ class Builder(object):
         from . import builder_v2
         from .utils import materials_v2
 
-        if not materials_v2.is_high_res(part_object):
-            if builder_v2.apply_proxy_mesh(
-                part_object, twin_id, part_object.get("UserData", 0)
-            ):
-                return
+        centered = curve_pivot.CURVE_OFFSET in part_object.data
+        if not materials_v2.is_high_res(part_object) and builder_v2.apply_proxy_mesh(
+                part_object, twin_id, part_object.get("UserData", 0), preserve_pivot=False):
+            if centered:
+                curve_pivot.center_follower(part_object, centered_meshes)
+            return
 
         twin_mesh = builder_v2.load_high_res_mesh(twin_id)
         if twin_mesh is not None:
             part_object.data = twin_mesh
+            if centered:
+                curve_pivot.center_follower(part_object, centered_meshes)
             return
 
-        # no model for the twin, so flip this one - on a copy, never in place
+        # No library counterpart. Reflect the private display mesh and the
+        # offset needed to recover its ordinary game placement together.
         part_object.data = part_object.data.copy()
-        part_object.data.transform(Matrix.Scale(-1, 4, flip_axis))
+        flip = Matrix.Scale(-1, 4, flip_axis)
+        part_object.data.transform(flip)
+        if centered:
+            from mathutils import Vector
+            part_object.data[curve_pivot.CURVE_OFFSET] = list(
+                flip.to_3x3() @ Vector(part_object.data[curve_pivot.CURVE_OFFSET]))
 
-    def mirror_part(self, part_object):
+    def mirror_part(self, part_object, centered_meshes=None):
         from .utils import mirror_pivot
         object_id = part_object["ObjectID"]
         new_object_id = part.Part.get_mirror_part_id(object_id)
         if new_object_id is None:
             return part_object
-        self._swap_mesh_for_twin(part_object, new_object_id, (1, 0, 0))
+        self._swap_mesh_for_twin(part_object, new_object_id, (1, 0, 0), centered_meshes)
         # Update ObjectID and name
         part_object["ObjectID"] = new_object_id
         part_object["SnapID"] = new_object_id
@@ -281,11 +290,14 @@ class Builder(object):
         object_list = []
         bubble_hints = {}
 
-        parts = list(self.get_all_parts(exclude_presets=get_presets))
+        parts = self.get_all_parts(exclude_presets=get_presets)
+        classes = {}
         for index, item in enumerate(parts):
             object_id = item["ObjectID"]
-            use_class = self.get_part_class(object_id)
-            if read_only:
+            if object_id not in classes:
+                classes[object_id] = self.get_part_class(object_id)
+            use_class = classes[object_id]
+            if read_only or (use_class is part.Part and item.get("SnapID") == object_id):
                 record = use_class.read_record(item)
             else:
                 item_obj = use_class.deserialise_from_object(item, builder_object=self)

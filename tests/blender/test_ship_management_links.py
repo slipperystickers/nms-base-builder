@@ -13,8 +13,7 @@ from test_ship_link_resilience import fixture
 manager = module('save_editor.ship_management')
 core = module('save_editor.ship_core')
 files = module('save_editor.ship_files')
-source = QA / 'ship-link-source-placeholder.hg'
-source.write_bytes(b'test placeholder; never read as a game save')
+source = QA / 'ship-link-fixture.hg'
 notices = []
 operator = SimpleNamespace(report=lambda level, message: notices.append(message),
                            fail=lambda exc: {'CANCELLED'})
@@ -26,8 +25,10 @@ context = SimpleNamespace(scene=SimpleNamespace(nms_save_data=data), window=None
 root = fixture()
 root['ExpeditionContext'] = fixture('duplicate', 'Season')['ExpeditionContext']
 snapshot = copy.deepcopy(root)
-with patch.object(files, 'read', return_value=(copy.deepcopy(root), {}, source)), \
-        patch.object(manager, 'open_manager_window') as opened:
+save = files.SaveFile(source)
+save.json_data = root
+save.save()
+with patch.object(manager, 'open_manager_window') as opened:
     result = manager.BBE_OT_ship_management.invoke(operator, context, None)
     assert result == {'FINISHED'}, notices
     opened.assert_called_once()
@@ -38,9 +39,41 @@ with patch.object(files, 'read', return_value=(copy.deepcopy(root), {}, source))
 
 # Class/inventory changes on the affected context reach the existing backed-up
 # writer; ownership edits must be rejected before that writer is called.
+s = manager.SESSION
+stats = manager.ship_stats(core.ships(s['root'], 'Season')[0])
+assert [manager.stat_label(row) for row in stats] == ['Damage Potential', 'Shield Strength', 'Hyperdrive Range', 'Maneuverability']
+original_values = [core.get(row, 'Value') for row in stats]
+ui = SimpleNamespace(_area=SimpleNamespace(tag_redraw=lambda: None), _region=SimpleNamespace(x=0,y=0),
+                     _cells=[], _buttons=[(10,10,60,32,('stat_field',0)), (90,10,60,32,('container','Inventory'))],
+                     _drag=None, _last_click=None, _hover=None, _popup_buttons=[])
+def key(key_type, unicode='', **kwargs):
+    event = dict(type=key_type, value='PRESS', unicode=unicode, ctrl=False, shift=False,
+                 alt=False, mouse_x=15, mouse_y=15)
+    event.update(kwargs)
+    return manager.BBE_OT_ship_management_window.modal(ui, context, SimpleNamespace(**event))
+with patch.object(manager, 'ACTIVE_UI', ui), \
+        patch.object(files, 'commit', side_effect=AssertionError('A field edit attempted to save')):
+    key('LEFTMOUSE')
+    assert s['stat_edit']['row'] == 0 and not s['busy']
+    key('RET')
+    assert core.get(stats[0], 'Value') == original_values[0] and not s.get('dirty')
+    key('LEFTMOUSE')
+    key('ONE','1'); key('TWO','2'); key('PERIOD','.'); key('FIVE','5'); key('TAB')
+    assert core.get(stats[0], 'Value') == 12.5 and s['stat_edit']['row'] == 1 and s['dirty']
+    key('N','n'); key('RET')
+    assert s['stat_edit']['invalid'] and core.get(stats[1], 'Value') == original_values[1]
+    key('LEFTMOUSE', mouse_x=95)
+    assert s['container'] == 'Inventory_TechOnly' and s['stat_edit']['row'] == 1
+    key('ESC')
+    assert 'stat_edit' not in s and not s['busy']
+    key('LEFTMOUSE'); key('TAB',shift=True)
+    assert s['stat_edit']['row'] == 3
+    key('SEVEN','7'); key('LEFTMOUSE',mouse_x=95)
+    assert s['container'] == 'Inventory' and core.get(stats[3], 'Value') == 7.0 and 'stat_edit' not in s
+    assert core.get(manager.ship_stats(core.ships(s['original'], 'Season')[0])[0], 'Value') == original_values[0]
+
 core.set_class(manager.SESSION['root'], 'Season', 0, 'C')
-with patch.object(files, 'commit', return_value=['verified-backup']) as commit, \
-        patch.object(files, 'read', return_value=(root, {}, source)):
+with patch.object(files, 'commit', return_value=['verified-backup']) as commit:
     result = manager.BBE_OT_ship_save.execute(operator, context)
     assert result == {'FINISHED'}, notices
     commit.assert_called_once()
@@ -48,6 +81,7 @@ with patch.object(files, 'commit', return_value=['verified-backup']) as commit, 
     assert core.get(core.player(submitted, 'Season'), 'PersistentPlayerBases') == \
            core.get(core.player(snapshot, 'Season'), 'PersistentPlayerBases')
 manager.SESSION['root']['ExpeditionContext']['PlayerStateData']['PersistentPlayerBases'][0]['UserData'] = 4
+manager.SESSION['dirty'] = True
 with patch.object(files, 'commit') as commit:
     assert manager.BBE_OT_ship_save.execute(operator, context) == {'CANCELLED'}
     commit.assert_not_called()

@@ -53,10 +53,15 @@ def surface():
     return menu_surface
 
 def record(callback,owner,context):
-    m=surface();root=m.Layout()
-    callback(SimpleNamespace(layout=root),context)
     area_key=(context.window.as_pointer(),context.area.as_pointer())
     kind=context.region.type
+    if context.mode=='SCULPT':
+        # Brush settings can occupy the entire width. Leave the tool header
+        # and its wheel/click events to Blender, including narrow viewports.
+        _records.pop(area_key,None)
+        return
+    m=surface();root=m.Layout()
+    callback(SimpleNamespace(layout=root),context)
     _pending_layouts[(*area_key,kind)]=root
     if kind=='TOOL_HEADER':
         _records[area_key]=root
@@ -104,6 +109,7 @@ def draw(kind):
     region=context.region;key=(context.window.as_pointer(),context.area.as_pointer(),kind)
     _bounds[key]=[]
     root=_pending_layouts.pop(key,None)
+    if context.mode=='SCULPT':return
     if kind == 'TOOL_HEADER':
         last_toolbar = _records.get(key[:2])
         relocate = (root is None and last_toolbar is not None and last_toolbar.children
@@ -143,7 +149,11 @@ def draw(kind):
             start=region.width/2+120*s
             for n in controls:n.options['compact_header']=True
             widths=[46*s for n in controls];total=sum(widths)
-        if start+total>region.width-270*s:return
+        if start+total>region.width-270*s:
+            # In narrow split views keep both visibility buttons where the old
+            # connector button fit. Slash a hidden icon instead of a second eye.
+            widths=[23*s for n in controls];total=sum(widths)
+            if start+total>region.width-270*s:return
     shader=gpu.shader.from_builtin('UNIFORM_COLOR');x=start
     for direction,nav_x in navigation:
         nav=m.Layout();props=nav.operator(HeaderScroll.bl_idname,text='Earlier menus' if direction<0 else 'More menus');props.direction=direction
@@ -177,7 +187,10 @@ def draw(kind):
                 cx=x+w-7*s;cy=y+h/2
                 m.paint.line(shader,(cx-3*s,cy+1*s),(cx,cy-2*s),s,ink)
                 m.paint.line(shader,(cx,cy-2*s),(cx+3*s,cy+1*s),s,ink)
-            if o.get('eye'):
+            if o.get('eye') and w<30*s:
+                if o['eye']=='HIDE_ON':
+                    m.paint.line(shader,(x+4*s,y+3*s),(x+20*s,y+h-3*s),2*s,ink)
+            elif o.get('eye'):
                 cx=x+w-11*s;cy=y+h/2;color=ink
                 # Closed eyelid when connectors are hidden; open eye otherwise.
                 closed=o['eye']=='HIDE_ON'
@@ -223,7 +236,7 @@ class HeaderEvents(bpy.types.Operator):
     bl_options={'INTERNAL'}
     @classmethod
     def poll(cls,context):
-        return (_enabled and context.area and context.area.type=='VIEW_3D'
+        return (_enabled and context.mode!='SCULPT' and context.area and context.area.type=='VIEW_3D'
                 and context.region and context.region.type in {'HEADER','TOOL_HEADER'})
     def invoke(self,context,event):
         global _hover
@@ -316,10 +329,23 @@ HeaderScroll.__name__=('BBEPLUS' if __package__.endswith('bbe_plus') else 'BBE')
 
 _keymaps=[]
 
+def sculpt_menu(self,context):
+    # A native menu entry next to Face Sets participates in Blender's layout
+    # and remains available when viewport gizmos are hidden.
+    if context.mode=='SCULPT' and not surface().PLUS:
+        from . import shape_blanks
+        if shape_blanks.active(context):
+            row=self.layout.row(align=True)
+            row.operator_context='INVOKE_DEFAULT'
+            row.operator('bbe.open_menu',text='Shapes',icon='MESH_CUBE',emboss=False).menu='SHAPES'
+
+
 def register():
     global _enabled
+    bpy.types.VIEW3D_MT_editor_menus.append(sculpt_menu)
     _enabled=True;bpy.utils.register_class(HeaderEvents);bpy.utils.register_class(HeaderScroll)
     for kind in ('HEADER','TOOL_HEADER'):_handlers.append((bpy.types.SpaceView3D.draw_handler_add(draw,(kind,),kind,'POST_PIXEL'),kind))
+    _handlers.append((bpy.types.SpaceView3D.draw_handler_add(transform_readout.draw_alignment_grid,(),'WINDOW','POST_VIEW'),'WINDOW'))
     _handlers.append((bpy.types.SpaceView3D.draw_handler_add(transform_readout.draw,(),'WINDOW','POST_PIXEL'),'WINDOW'))
     bpy.app.handlers.load_pre.append(transform_readout.clear)
     bpy.app.handlers.save_pre.append(transform_readout.restore_before_save)
@@ -337,6 +363,7 @@ def register():
 
 def unregister():
     global _enabled,_hover
+    bpy.types.VIEW3D_MT_editor_menus.remove(sculpt_menu)
     _enabled=False;_bounds.clear();_records.clear();_pending_layouts.clear();_scroll.clear();_drop_marks.clear();_hover=None
     bpy.app.handlers.depsgraph_update_post.remove(transform_readout.transform_update)
     bpy.app.handlers.save_pre.remove(transform_readout.restore_before_save)

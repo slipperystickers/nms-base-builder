@@ -66,15 +66,12 @@ def begin_header(owner, context, menu='builder'):
 def panel_body_visible(area, region, preferences):
     if not area.spaces.active.show_region_ui or region.width <= 1:
         return False
-    # Since 5.2 Blender keeps the UI region and active category alive when
-    # only vertical tabs are showing. Match ED_region_panels_draw's minimum
-    # width in View2D units, including compact tabs, UI scale and panel zoom.
-    if hasattr(preferences.system, 'show_panel_tabs_compact'):
-        tabs = 32 if preferences.system.show_panel_tabs_compact else 26
-        view = region.view2d
-        aspect = abs(view.region_to_view(0, 100)[1] - view.region_to_view(0, 0)[1]) / 100
-        return region.width * aspect >= (tabs + 20) * preferences.system.ui_scale
-    return True
+    # A narrow UI region can still be active with only category tabs visible.
+    # Blender 5.1 has standard tabs and no compact-tabs preference.
+    tabs = 32 if getattr(preferences.system, 'show_panel_tabs_compact', False) else 26
+    view = region.view2d
+    aspect = abs(view.region_to_view(0, 100)[1] - view.region_to_view(0, 0)[1]) / 100
+    return region.width * aspect >= (tabs + 20) * preferences.system.ui_scale
 
 
 def active_views(context):
@@ -349,8 +346,6 @@ class ToolView(InlineView):
                     o.update(width=25, center=True, tip=ui.operation(identifier).get_rna_type().name)
                 elif width < 300:
                     o['font_size'] = 13
-                    if identifier == 'bbe.buildable_unlocks':
-                        o.update(text=i18n.interface('Item unlocks and currency'))
             if node.kind == 'label' and not o.get('section'):
                 # Reserve vertical space for status and repair messages at this panel width.
                 line_count = len(textwrap.wrap(ui.leaf_text(node), max(3,int((width-12)/5.5))))
@@ -438,7 +433,7 @@ class ToolView(InlineView):
         actions = {
             'check_updates': ('Check for Updates', 'refresh-cw'),
             'download_update': ('Download and Install', 'file-down'),
-            'auto_updates': ('Automatic Updates', 'refresh-cw'),
+            'auto_updates': ('Check at Blender Startup', 'refresh-cw'),
             'download_folder': ('Downloads Folder', 'folder-open'),
             'support_report': ('Save Support Report', 'save'),
             'online_support': ('Report an Issue Online', 'globe'),

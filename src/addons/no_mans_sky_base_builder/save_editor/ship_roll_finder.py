@@ -105,17 +105,19 @@ def open_search(manager):
     s['busy'] = False
 
 
-def draw(manager, ui, region):
+def draw(manager, ui, w, h):
     search = manager.state()['roll_search']
-    w, h = region.width, region.height
-    rect, text = manager.rect, manager.text
+    palette = manager.surface
+    rect = manager.rect
+    def text(x, y, value, size, colour=None, width=10000):
+        manager.text(x, y, value, size, colour or palette.TEXT, width)
     ui._roll_buttons = []
     def button(x, y, width, title, action, active=False):
-        rect(x,y,width,29,(.13,.32,.46,1) if active else (.09,.14,.20,1))
+        manager.rounded_rect(x,y,width,29,palette.PRIMARY if active else palette.SURFACE)
         text(x+8,y+9,title,12,width=width-16)
         ui._roll_buttons.append((x,y,width,29,action))
     title = catalog.info(search.original).get('name') or search.base
-    text(24,h-35,'EDIT / ROLL',20)
+    text(24,h-35,'Edit upgrade roll',20)
     text(24,h-65,title+'  |  '+search.base,15,width=w-410)
     button(w-365,h-66,200,'Enter Roll / Charge...',('manual',None))
     button(w-155,h-66,130,'Back / Cancel',('cancel',None))
@@ -135,8 +137,8 @@ def draw(manager, ui, region):
         button(first+i*col_w,top+3,col_w-4,f'{search.priority.index(i)+1} ↓ {label(i)}',('sort',i),search.priority[0]==i)
     for slot, rank in enumerate(range(search.offset,min(len(search.order),search.offset+visible))):
         seed=search.order[rank];y=top-(slot+1)*row_h
-        rect(left,y,w-64,row_h-1,(.12,.27,.38,1) if seed==search.selected else
-             ((.045,.07,.10,1) if slot%2 else (.065,.09,.13,1)))
+        rect(left,y,w-64,row_h-1,palette.HOVER if seed==search.selected else
+             (palette.INK if slot%2 else palette.SURFACE))
         text(left+5,y+8,f'{rank+1:,}',11,width=50)
         text(seed_x,y+8,f'{seed:05d}',12,width=85)
         for i,c in enumerate(search.columns):
@@ -144,10 +146,10 @@ def draw(manager, ui, region):
         ui._roll_buttons.append((left,y,w-64,row_h,('select',seed)))
     bar_bottom=top-visible*row_h;bar_height=visible*row_h
     ui._roll_bar=(w-30,bar_bottom,14,bar_height)
-    rect(*ui._roll_bar,(.09,.13,.18,1))
+    rect(*ui._roll_bar,palette.SURFACE)
     thumb=max(24,bar_height*visible/len(search.order))
     fraction=search.offset/max(1,len(search.order)-visible)
-    rect(w-30,bar_bottom+(1-fraction)*(bar_height-thumb),14,thumb,(.32,.50,.63,1))
+    manager.rounded_rect(w-30,bar_bottom+(1-fraction)*(bar_height-thumb),14,thumb,palette.ACCENT)
     text(24,197,f'Rows {search.offset+1:,}–{min(search.offset+visible,len(search.order)):,} of {len(search.order):,}  •  Wheel / Page Up / Page Down / Home / End',11,width=w-48)
     old_suffix=search.original['Id'].partition('#')[2]
     old=int(old_suffix) if old_suffix.isascii() and old_suffix.isdigit() and int(old_suffix)<len(search.rows) else None
@@ -155,7 +157,7 @@ def draw(manager, ui, region):
     text(24,137,'SELECTED '+f'{search.selected:05d}',12)
     for i,c in enumerate(search.columns):
         text(first+i*col_w+8,165,value_text(c,search.rows[old][i]) if old is not None else '—',12,width=col_w-14)
-        text(first+i*col_w+8,137,value_text(c,search.rows[search.selected][i]),12,(.65,.91,1,1),width=col_w-14)
+        text(first+i*col_w+8,137,value_text(c,search.rows[search.selected][i]),12,palette.TEXT,width=col_w-14)
     text(24,104,'Module bonuses before supercharge and adjacency. Percentages rounded to 2 decimals.',11,width=w-48)
     text(24,82,'Selecting and sorting do not change your ship. Apply changes only this module’s seed in the draft.',11,width=w-48)
     text(24,27,search.error,12,(1,.67,.35,1),width=w-260)

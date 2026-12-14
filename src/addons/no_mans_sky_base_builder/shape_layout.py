@@ -21,7 +21,109 @@ MAX_PARTS = 4096
 Z = Vector((0, 0, 1))
 
 
-def ring(kind, count, width, depth):
+# The orientation used to generate the saved cells can differ from the live
+# piece angle during a drag or while Fill gaps is off. Old cells used zero.
+FILL_TURN = 'bbe_shape_fill_turn'
+
+
+def fill_turn(settings):
+    # In-plane coverage repeats every half turn. Snap float32 quarter turns.
+    angle = abs(settings.turn[2]) % pi
+    angle = min(angle, pi-angle)
+    if angle < 1e-6:
+        return 0.
+    if pi/2-angle < 1e-6:
+        return pi/2
+    # On protected flat facets an oblique panel could cross a hard boundary.
+    if settings.shell in FACETED and settings.preserve_edges:
+        return 0.
+    return angle
+
+
+def pending_turn(root):
+    s = root.bbe_shape
+    return (s.dimension == 'D3' and s.fit and s.fill_gaps
+            and not root.get('bbe_shape_mesh_tiles') and not root.get('bbe_shape_sculpt')
+            and abs(fill_turn(s) - root.get(FILL_TURN, 0.)) > 1e-6)
+
+
+def turned_footprint(footprint, angle):
+    """Largest aligned cell completely covered by the turned panel face."""
+    width, height = footprint[:2]
+    c, t = abs(cos(angle)), abs(sin(angle))
+    if t < 1e-6:
+        return footprint
+    if c < 1e-6:
+        return (height, width, *footprint[2:])
+    # For cell (a,b), c*a + t*b <= width and t*a + c*b <= height.
+    # At maximum area either the short edge alone limits the cell,
+    # or both constraints are tight. An enclosing box leaves corner holes.
+    if 2*c*t*max(width,height) >= min(width,height):
+        a, b = ((height/(2*t), height/(2*c)) if width >= height
+                else (width/(2*c), width/(2*t)))
+    else:
+        total = (width+height)/(c+t)
+        difference = (width-height)/(c-t)
+        a, b = (total+difference)/2, (total-difference)/2
+    return (a, b, *footprint[2:])
+
+
+def profile_corner(width, depth, quadrant, amount, t=.5, mode='CAPSULE'):
+    """Sample one corner of an ellipse or a straight-sided capsule."""
+    a, b = width/2, depth/2
+    angle = (quadrant + t)*pi/2
+    if mode == 'ELLIPSE':
+        # Each quadrant bows outward independently. With k below 1 the
+        # widest point stays at the midpoint and the tangent is shared.
+        x, y = cos(angle), sin(angle)
+        k = .70*amount
+        return Vector((a*x*sqrt(1+k*y*y), b*y*sqrt(1+k*x*x), 0))
+    # At 50% the capsule ends are circular. Beyond it both radii shrink.
+    radius = min(a, b)
+    if amount <= .5:
+        rx, ry = a + (radius-a)*2*amount, b + (radius-b)*2*amount
+    else:
+        rx = ry = radius*(1 - 1.84*(amount-.5))
+    sx, sy = ((1,1), (-1,1), (-1,-1), (1,-1))[quadrant]
+    return Vector((sx*(a-rx) + rx*cos(angle), sy*(b-ry) + ry*sin(angle), 0))
+
+
+def profile_ring(count, width, depth, profile, mode='CAPSULE'):
+    """Keep mirrored ends identical, including the sample count on each arc."""
+    if count < 8:
+        raise ValueError('A custom ellipse needs a part limit of at least 8.')
+    def point(q, t):
+        return profile_corner(width, depth, q, profile[q], t, mode)
+    if mode == 'ELLIPSE':
+        # Include all four exact extrema even for an odd sampling budget.
+        steps = count//4
+        anchors = [(width/2, 0, 0), (0, depth/2, 0), (-width/2, 0, 0), (0, -depth/2, 0)]
+        return [point(q, k/steps) if k else Vector(anchors[q])
+                for q in (1,2,3,0) for k in range(steps)]
+    # Merge very short transitions into one vertex. A microscopic edge forces
+    # the fitted rim to use equally tiny pieces all the way around the shape.
+    sides = []
+    for i in range(4):
+        a, b = point((i-1)%4, 1.), point(i, 0.)
+        if (a-b).length < min(width, depth)*.5/count:
+            sides.append([(a+b)*.5])
+        else:
+            sides.append([a,b])
+    steps = (count-sum(len(side)-1 for side in sides))//4
+    result = []
+    for i in (1,2,3,0):
+        result.extend(sides[i])
+        result.extend(point(i, k/steps) for k in range(1, steps))
+    return result
+
+
+def ring(kind, count, width, depth, profile=None, profile_mode='AUTO'):
+    if kind == 'ELLIPSE' and profile is not None:
+        if profile_mode == 'ELLIPSE':
+            return profile_ring(count, width, depth, profile, 'ELLIPSE')
+        if any(profile):
+            return profile_ring(count, width, depth, profile, 'CAPSULE')
+        # Legacy ellipses with no corner edits keep their original sampling.
     if kind in {'RECTANGLE', 'BOX', 'PYRAMID'}:
         return [Vector((x*width/2, y*depth/2, 0)) for x, y in
                 ((-1,-1), (1,-1), (1,1), (-1,1))]
@@ -32,11 +134,33 @@ def ring(kind, count, width, depth):
                     (y-ymin)/(ymax-ymin)*depth-depth/2, 0)) for x,y in points]
 
 
+def custom_ellipse(s):
+    profile = getattr(s, 'profile', None)
+    return s.dimension == 'D2' and s.outline == 'ELLIPSE' and profile is not None and any(profile)
+
+
+def planar_ring(s):
+    """The exact planar silhouette used by filling, outlining and previews."""
+    kind = s.outline
+    count = {'TRIANGLE':3, 'PENTAGON':5, 'HEXAGON':6, 'OCTAGON':8,
+             'POLYGON':s.sides}.get(kind, max(12, round(8*s.detail)))
+    if kind in {'CIRCLE','ELLIPSE'}:
+        if getattr(s, 'rim_layout', False):
+            count = min(256, max(count, round(20+s.edge_quality)))
+        elif getattr(s, 'planar', False):
+            count = min(256, max(count, 24*2**s.edge_detail))
+        else:
+            count = min(count, max(3, getattr(s, 'part_limit', MAX_PARTS)))
+    return ring(kind, count, s.width, s.depth, getattr(s, 'profile', None),
+                getattr(s, 'profile_mode', 'AUTO'))
+
+
 def placements(s, footprint, groups=None, *, refined=True):
     """Return (outer face centre, tangent, normal, uniform scale) for each part."""
     w, d, h = s.width, s.depth, s.height
     kind = s.outline if s.dimension == 'D2' else s.shell
-    detail = s.detail
+    # Change panel spacing without changing the number of sides on the shell.
+    detail = s.detail * getattr(s, 'tile_density', 1.)
     fw, fh = footprint[:2]
     thickness = footprint[2] if len(footprint) > 2 else 0.
     protected = s.fit and (s.dimension == 'D2' and getattr(s, 'filled_2d', False) or
@@ -114,18 +238,13 @@ def placements(s, footprint, groups=None, *, refined=True):
                 add(origin+u*dx+v*y+normal*(relief+seam), u, normal, scale)
 
     if s.dimension == 'D2':
-        n = {'TRIANGLE':3,'PENTAGON':5,'HEXAGON':6,'OCTAGON':8,'POLYGON':s.sides}.get(kind, max(12,round(8*detail)))
         budget=getattr(s,'part_limit',MAX_PARTS)
-        if kind in {'CIRCLE','ELLIPSE'}:
-            if getattr(s,'rim_layout',False):
-                n=min(256,max(n,round(20+1.0*s.edge_quality)))
-            else:n=min(256,max(n,24*2**s.edge_detail)) if getattr(s,'planar',False) else min(n,max(3,budget))
-        vertices = ring(kind,n,w,d)
+        vertices = planar_ring(s)
         if getattr(s, 'filled_2d', False):
             group = 'Fill'
             if getattr(s,'planar',False):
                 from .shape_planar import fill,outlined_fill
-                cells=(outlined_fill(vertices,pitch,footprint,s.edge_quality,budget) if getattr(s,'rim_layout',False)
+                cells=(outlined_fill(vertices,pitch,footprint,s.edge_quality,budget,getattr(s,'rim_flags',None)) if getattr(s,'rim_layout',False)
                        else fill(vertices,pitch,footprint,s.edge_detail,budget))
                 for pos,tangent,scale in cells:
                     add(pos,tangent,Z,scale)
@@ -134,7 +253,8 @@ def placements(s, footprint, groups=None, *, refined=True):
             return result
         if len(vertices)>budget:
             raise ValueError(f'This outline needs at least {len(vertices)} parts, one per edge.')
-        counts=[1 if kind in {'CIRCLE','ELLIPSE'} else max(1,ceil((b-a).length/pitch-1e-6))
+        simple_ring = kind in {'CIRCLE', 'ELLIPSE'} and not custom_ellipse(s)
+        counts=[1 if simple_ring else max(1,ceil((b-a).length/pitch-1e-6))
                 for a,b in zip(vertices,vertices[1:]+vertices[:1])]
         total=sum(counts)
         if total>budget:
@@ -160,7 +280,7 @@ def placements(s, footprint, groups=None, *, refined=True):
         return result
 
     if kind in {'BOX','PYRAMID','PRISM','WEDGE','CYLINDER','CONE'}:
-        n = s.sides if kind=='PRISM' else 3 if kind=='WEDGE' else max(12,round(detail*8))
+        n = s.sides if kind=='PRISM' else 3 if kind=='WEDGE' else max(12,round(s.detail*8))
         base = [p-Z*h/2 for p in ring(kind,n,w,d)]
         top = [p+Z*h for p in base]
         pointed = kind in {'PYRAMID','CONE'}
@@ -215,7 +335,9 @@ def placements(s, footprint, groups=None, *, refined=True):
         length=lengths[-1]
         pitch=max(min(w,d,h),max(w,d,h)*.4)/(detail*3)
         strength=s.pole_taper if s.fit else 0
-        polar_span=min(pitch*(.38-.25*strength),length*.10)
+        # A tall panel only needs a small cap. Otherwise the long edge
+        # projects past the next course on both sides of the pole.
+        polar_span=min(pitch*(.38-.25*strength),length*.10)*min(1.,fw/fh)
         start=0 if kind=='DOME' else polar_span
         end=length-polar_span
         # Sample a density field along the physical arc. Shrinking both the
@@ -237,6 +359,10 @@ def placements(s, footprint, groups=None, *, refined=True):
             # Approximate ellipse perimeter and choose a count that matches
             # panel width to the physical band height.
             radius=coords(tm)[0]
+            if fw < fh:
+                # Size narrow upright panels to the wider seam of each band.
+                # Scaling a whole row to cover that seam makes the ends flare.
+                radius=max(radius,coords(t0)[0],coords(t1)[0])
             group="Dome" if kind=="DOME" else "Upper" if tm>=.5 else "Lower"
             perimeter=pi/2*(3*(w+d)-sqrt((3*w+d)*(w+3*d)))*radius
             count=max(4,round(perimeter/((high-low)*fw/fh)))
@@ -256,7 +382,7 @@ def placements(s, footprint, groups=None, *, refined=True):
             add(Vector((0,0,z*h/2)),Vector((1,0,0)),Z*side,max(w*radius/fw,d*radius/fh))
         if kind=='DOME':
             group='Bottom'
-            face([p-Z*h/2 for p in reversed(ring('CIRCLE',max(16,round(detail*12)),w,d))])
+            face([p-Z*h/2 for p in reversed(ring('CIRCLE',max(16,round(s.detail*12)),w,d))])
         return result
 
     if kind == 'SUPERELLIPSOID':

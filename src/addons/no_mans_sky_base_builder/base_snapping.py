@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 import re
 from mathutils import Matrix
-from .utils import mirror_pivot
+from .utils import curve_pivot, mirror_pivot
 
 CACHE = {}
 # These use a shape-aware assembly/cable system with different display meshes.
@@ -75,7 +75,8 @@ def _local_options(sid, tid):
 
 
 def _native_target(target):
-    return mirror_pivot.native_matrix(target.matrix_world, target.get('ObjectID'),
+    display = curve_pivot.canonical_matrix(target, target.matrix_world)
+    return mirror_pivot.native_matrix(display, target.get('ObjectID'),
                                      normalized=mirror_pivot.is_normalized(target))
 
 
@@ -90,7 +91,7 @@ def options(source, target):
         matrix = native_target @ relative
         if normalized:
             matrix = mirror_pivot.display_matrix(matrix, sid)
-        result.append((tk, sk, native_target @ position, matrix))
+        result.append((tk, sk, native_target @ position, curve_pivot.centered_matrix(source, matrix)))
     return result
 
 

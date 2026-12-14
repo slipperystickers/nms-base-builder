@@ -4,7 +4,7 @@ from itertools import product
 from mathutils import Vector
 
 
-def _bounds(objects, depsgraph):
+def object_bounds(objects, depsgraph):
     low = [float('inf')] * 3
     high = [float('-inf')] * 3
     for obj in objects:
@@ -38,6 +38,36 @@ def _viewport(context):
         return max(candidates, key=lambda item: item[:3])[-1]
 
 
+def frame_region(space, region, bounds, *, padding=1.15):
+    """Fit world bounds into one viewport, preserving its viewing direction."""
+    if region.type != 'WINDOW' or not region.width or not region.height or region.data is None:
+        return
+    view = region.data
+    low, high = bounds
+    center = (low + high) * .5
+    corners = [Vector(xyz) - center for xyz in product(*zip(low, high))]
+    if view.view_perspective == 'CAMERA':
+        view.view_perspective = 'PERSP'
+    rotation = view.view_rotation
+    inverse = rotation.inverted()
+    # Fit the projected corners, including their depth in perspective.
+    # Blender's free viewport uses a 72 mm aperture on the longer side.
+    focal = space.lens / 36 * max(region.width, region.height)
+    fx, fy = focal / region.width, focal / region.height
+    distance = 1.
+    for corner in corners:
+        x, y, z = inverse @ corner
+        extent = padding * max(abs(x) * fx, abs(y) * fy)
+        if view.view_perspective == 'PERSP':
+            extent = max(extent, 2 * space.clip_start) + z
+        distance = max(distance, extent)
+    far = distance + (high - center).length
+    if far >= space.clip_end * .9:
+        space.clip_end = far * 1.2
+    view.view_location = center
+    view.view_distance = distance
+
+
 def finish(context, objects):
     layer = context.view_layer
     layer.objects.active = None
@@ -48,37 +78,9 @@ def finish(context, objects):
     area = _viewport(context)
     if area is None:
         return
-    bounds = _bounds(objects, context.evaluated_depsgraph_get())
+    bounds = object_bounds(objects, context.evaluated_depsgraph_get())
     if bounds is None:
         return
-    low, high = bounds
-    center = (low + high) * .5
-    corners = [Vector(xyz) - center for xyz in product(*zip(low, high))]
-    space = area.spaces.active
     for region in area.regions:
-        if region.type != 'WINDOW' or not region.width or not region.height:
-            continue
-        view = region.data
-        if view is None:
-            continue
-        if view.view_perspective == 'CAMERA':
-            view.view_perspective = 'PERSP'
-        rotation = view.view_rotation
-        inverse = rotation.inverted()
-        # Fit the projected corners, including their depth in perspective.
-        # Blender's free viewport uses a 72 mm aperture on the longer side.
-        focal = space.lens / 36 * max(region.width, region.height)
-        fx, fy = focal / region.width, focal / region.height
-        distance = 1.
-        for corner in corners:
-            x, y, z = inverse @ corner
-            extent = 1.15 * max(abs(x) * fx, abs(y) * fy)
-            if view.view_perspective == 'PERSP':
-                extent = max(extent, 2 * space.clip_start) + z
-            distance = max(distance, extent)
-        far = distance + (high - center).length
-        if far >= space.clip_end * .9:
-            space.clip_end = far * 1.2
-        view.view_location = center
-        view.view_distance = distance
+        frame_region(area.spaces.active, region, bounds)
     area.tag_redraw()

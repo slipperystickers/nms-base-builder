@@ -96,7 +96,7 @@ def commit_bundle(save_roots, account, account_root, expected, progress=None):
             if account_meta.exists() != account.get('metadata_exists', False):
                 raise ValueError('Optional account metadata changed since review')
             if ship_files.hashes(expected) != expected:
-                raise ValueError('Save or account changed since review; reopen Account Item Unlock and Currency Modify')
+                raise ValueError('Save or account changed since review. Reopen Progression & Rewards.')
             originals = {Path(p): Path(p).read_bytes() for p in expected}
             stats = {p: p.stat() for p in originals}
             if decode_account(originals[account_path]) != account['root']:
@@ -107,13 +107,14 @@ def commit_bundle(save_roots, account, account_root, expected, progress=None):
                                 f'Encoding and verifying {path.name}')
                 fd, name = tempfile.mkstemp(prefix='.bbe-unlock-encode-', dir=folder); os.close(fd)
                 temp = Path(name); temporary.append(temp)
-                save = SaveFile(temp); save.json_data = root; save.save()
-                if SaveFile(temp).load() != root:
+                save = SaveFile(temp, preserve_invalid_utf8=True)
+                save.json_data = root
+                decoded_size = save.save()
+                if save.load() != root:
                     raise ValueError('Save unlock round-trip verification failed')
                 encoded = temp.read_bytes(); stage(path, encoded)
                 meta = path.with_name('mf_' + path.name)
                 if meta in originals:
-                    decoded_size = len(json.dumps(root, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) + 1
                     stage(meta, ship_files.steam_metadata.rebuild(originals[meta], path.name, path.name, len(encoded), decoded_size, timestamp=timestamp))
             if account_root != account['root']:
                 progress.update(.55, 'Preparing account rewards')

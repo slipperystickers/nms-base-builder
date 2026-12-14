@@ -1,0 +1,30 @@
+{
+  "version": "18.3.8",
+  "slides": [
+    {
+      "file": "surface-grid.webp",
+      "title": "Surface Grid",
+      "alt": "A mint grid of 49 controls wraps around a 252-panel globe. The three rings stay outside the selection."
+    },
+    {
+      "file": "shape-blanks.webp",
+      "title": "Shape Studio blanks",
+      "alt": "A rocket made of 12 editable blanks in Blender Material Preview. Shape Studio shows zero game parts."
+    },
+    {
+      "file": "curve-bend.webp",
+      "title": "Curve Studio bends",
+      "alt": "Two curved strands of red and blue spheres beside the bend and taper controls in Curve Studio."
+    },
+    {
+      "file": "surface-sculpt.webp",
+      "title": "Sculpt a panel surface",
+      "alt": "The circular Inflate brush in Sculpt mode over a sphere of detailed No Man’s Sky panels."
+    },
+    {
+      "file": "curve-points.webp",
+      "title": "Edit a curve guide",
+      "alt": "Control points on a curved guide running through a strand of No Man’s Sky spheres in Blender."
+    }
+  ]
+}

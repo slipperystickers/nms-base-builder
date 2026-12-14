@@ -1,19 +1,84 @@
 """Inventory catalogue, procedural IDs and adjacency, independent of Blender."""
+from bisect import bisect_right
+from functools import lru_cache
 import json
 import re
 from .ship_core import RES
 CATALOGUE = json.loads((RES / 'ship_inventory_catalogue.json').read_text())
 if isinstance(CATALOGUE, dict):
     CATALOGUE = CATALOGUE['items']
-BY_ID = {v['id']: v for v in CATALOGUE}
+EQUIPMENT_TECHNOLOGY = json.loads((RES / 'equipment_technology.json').read_text(encoding='utf-8'))
+BY_ID = {v['id']: v for v in (*CATALOGUE, *EQUIPMENT_TECHNOLOGY)}
+
+# DeployableProductID patterns for the seven FreighterTech entries in
+# PROCEDURALPRODUCTTABLE. The save keeps the procedural product and its seed.
+FREIGHTER_CARGO = {
+    'UP_FRHYP': 'U_FR_HYP', 'UP_FRSPE': 'U_FR_SPE', 'UP_FRFUE': 'U_FR_FUEL',
+    'UP_FRTRA': 'U_FR_TRA', 'UP_FRCOM': 'U_FR_COM', 'UP_FRMIN': 'U_FR_MINE',
+    'UP_FREXP': 'U_FR_EXP',
+}
 
 
 def base_id(identifier):
     return identifier.lstrip('^').split('#', 1)[0]
 
 
+@lru_cache(maxsize=256)
+def freighter_cargo_variant(identifier):
+    """Resolve an unopened salvaged fleet unit's product icon and class from its roll."""
+    base, _, suffix = identifier.lstrip('^').partition('#')
+    family = FREIGHTER_CARGO.get(base)
+    if not family or not re.fullmatch(r'[0-9]{1,5}', suffix):
+        return None
+
+    # NMS mixes the decimal product seed into the two 32-bit words of its
+    # multiply-with-carry generator. The fourth draw selects the product class.
+    seed = int(suffix)
+    mask = 0xffffffff
+    mixed = seed ^ 61 ^ (seed >> 16)
+    mixed = (mixed * 9) & mask
+    mixed ^= mixed >> 4
+    mixed = (mixed * 0x1b873593) & mask
+    mixed ^= mixed >> 15
+    low = mixed or 1
+    carry = mixed ^ ((mixed >> 16) | ((mixed << 16) & mask))
+    for _ in range(4):
+        state = low * 0x5a76f899 + carry
+        low, carry = state & mask, state >> 32
+
+    # GCGAMEPLAYGLOBALS.FreighterTechQualityWeightings is 55, 25, 15, 5.
+    percentile = (low * 100) >> 32
+    variant = 1 + bisect_right((55, 80, 95), percentile)
+    return family + str(variant)
+
+
 def info(item):
     return BY_ID.get(base_id(item['Id']), {})
+
+
+def display_name(item, compact=False):
+    identifier = item['Id']
+    if item.get('Type', {}).get('InventoryType') == 'Product':
+        family = FREIGHTER_CARGO.get(base_id(identifier))
+        if family:
+            name = BY_ID[family + '1']['name']
+            return name.removeprefix('Salvaged ').removeprefix('Fleet ') if compact else name
+    return info(item).get('name') or identifier
+
+
+def amount_label(item, entry):
+    amount = item.get('Amount', 0)
+    capacity = item.get('MaxAmount', 0)
+    kind = item.get('Type', {}).get('InventoryType')
+    if kind != 'Technology':
+        if kind == 'Product' and capacity == 1 and amount == 1:
+            return ''
+        if kind == 'Product' and capacity > 1:
+            return f'{amount}/{capacity}'
+        return str(amount)
+    if entry.get('chargeable') and capacity > 0 and amount >= 0:
+        return f'{min(100, amount * 100 // capacity)}%'
+    return ''
 
 
 def set_roll(item, value):
@@ -35,6 +100,11 @@ def allowed(entry, ship, tech):
     resource = get(get(ship, 'Resource', {}), 'Filename', '').upper()
     category = 'Corvette' if '/BIGGS/' in resource else 'AlienShip' if '/BIOSHIP/' in resource else 'RobotShip' if '/SENTINELSHIP/' in resource else 'Ship'
     return entry['category'] in ('AllShips', category) or (category != 'AlienShip' and entry['category'] in ('AllShipsExceptAlien','Ship'))
+
+
+def equipment_technology_allowed(entry, kind):
+    category = {'EXOSUIT': 'Suit', 'MULTITOOL': 'Weapon'}.get(kind)
+    return entry['type'] == 'Technology' and entry['category'] == category and entry.get('installable', True)
 
 
 def make_item(entry, pos, amount=1, roll='00000'):

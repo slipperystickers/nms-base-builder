@@ -3,6 +3,9 @@ from . import i18n
 import json
 import os
 import platform
+import sys
+import time
+import uuid
 from pathlib import Path
 import bpy
 from . import icons
@@ -41,7 +44,7 @@ def _set_auto_updates(context, enabled):
         try:bpy.ops.wm.save_userpref()
         except Exception:pass
         raise
-    _client.start()
+    start()
 
 
 def _show_auto_update_prompt(context):
@@ -49,10 +52,9 @@ def _show_auto_update_prompt(context):
         return False
     def draw(menu, context):
         layout=i18n.localized_layout(menu.layout)
-        layout.label(text="This enables internet access for Blender")
-        layout.label(text="and automatic download and installation of updates.")
-        layout.label(text="Other add-ons can use Blender's internet access too.")
-        layout.label(text="Updates install automatically when Blender is idle.")
+        layout.label(text="Check for BBE updates when Blender opens?")
+        layout.label(text="You choose when to download and install each release.")
+        layout.label(text="Enables Blender internet access for all add-ons.")
         locked=_online_access_locked()
         if locked:
             layout.separator()
@@ -65,7 +67,7 @@ def _show_auto_update_prompt(context):
         yes.enabled=not locked
         yes.operator('furby_'+_client.product+'.auto_update_choice',text='Yes',**icons.ui_icon('CHECKMARK')).enabled=True
         row.operator('furby_'+_client.product+'.auto_update_choice',text='No',**icons.ui_icon('X')).enabled=False
-    context.window_manager.popup_menu(draw, title='Enable auto updates?', icon='QUESTION')
+    context.window_manager.popup_menu(draw, title='Enable startup update checks?', icon='QUESTION')
     # Dismissal is a No too: show once, and never silently opt a user in.
     _client.set_auto(False)
     _client.message='Automatic update checks are off. Enable them in Updates & Support.'
@@ -75,27 +77,122 @@ def _show_auto_update_prompt(context):
 def _offer_auto_updates():
     if bpy.app.background or not _client.needs_auto_consent:
         return False
-    manager=bpy.context.window_manager
-    if manager is None or manager.is_interface_locked:
+    return _in_viewport(_show_auto_update_prompt)
+
+
+def _in_viewport(show):
+    wm = bpy.context.window_manager
+    if wm is None or wm.is_interface_locked or bpy.app.is_job_running('RENDER'):
         return False
-    for window in manager.windows:
-        if getattr(window,'modal_operators',()):continue
+    for window in wm.windows:
+        if any(op.bl_idname.startswith('TRANSFORM_OT_') for op in getattr(window, 'modal_operators', ())):
+            continue
         for area in window.screen.areas:
-            if area.type != 'VIEW_3D':continue
-            region=next((r for r in area.regions if r.type=='WINDOW'),None)
-            if region is None:continue
-            try:
-                with bpy.context.temp_override(window=window,area=area,region=region):
-                    return _show_auto_update_prompt(bpy.context)
-            except (RuntimeError,AttributeError):
-                return False
+            if area.type != 'VIEW_3D':
+                continue
+            region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+            if region is not None:
+                try:
+                    with bpy.context.temp_override(window=window, area=area, region=region):
+                        return show(bpy.context)
+                except (RuntimeError, AttributeError):
+                    return False
     return False
 
 
-def start(action='check'):
+def _restart_file():
+    return Path(bpy.utils.user_resource('CONFIG', create=True)) / 'bbe-update-next-launch.txt'
+
+
+def _take_restart_request():
+    path = _restart_file()
+    claimed = path.with_suffix(f'.{os.getpid()}.claimed')
+    try:
+        path.replace(claimed)
+    except FileNotFoundError:
+        return None
+    try:
+        return claimed.read_text(encoding='utf-8')
+    finally:
+        claimed.unlink(missing_ok=True)
+
+
+def _startup_check():
+    # Blender reloads extensions and opens other .blend files in the same process.
+    if bpy.app.background or getattr(sys, '_bbe_startup_check_seen', False):
+        return
+    sys._bbe_startup_check_seen = True
+    if not bpy.app.online_access:
+        return
+    try:
+        queued = _take_restart_request()
+    except OSError as exc:
+        _client.message = f'Could not read the scheduled update: {exc}'
+        return
+    if queued:
+        _client.restart_release = queued
+        _client.restart_deadline = time.monotonic() + 60
+        _client.start()
+    else:
+        _client.maybe_check()
+
+
+def _show_release(context):
+    version = _client.result['version']
+    def draw(menu, context):
+        layout = i18n.localized_layout(menu.layout)
+        layout.operator_context = 'EXEC_DEFAULT'
+        layout.operator('furby_bbe.download_update', text='Update now', icon='IMPORT')
+        layout.operator('furby_bbe.defer_update', text='Install next restart', icon='TIME')
+    context.window_manager.popup_menu(draw, title=f'BBE {version} is available', icon='INFO')
+    return True
+
+
+def _check_release_choice():
+    from . import update_install
+    if bpy.app.background or _client.busy or not bpy.app.online_access:
+        return
+    release = update_install.release_key(_client)
+    if not release or getattr(_client, 'offered_release', None) == release:
+        return
+    if getattr(_client, 'restart_release', None) == release and update_install.startup_install_safe(_client):
+        _client.offered_release = release
+        start('download', at_restart=True)
+    elif _in_viewport(_show_release):
+        # Closing the popup leaves both download and installation untouched.
+        _client.offered_release = release
+
+
+def start(action='check', *, at_restart=False):
+    from . import update_install
+    if _client.busy:
+        return
     if not getattr(bpy.app,'online_access',True):
         _client.message='Allow online access in Blender Preferences to check or download updates.'
         return
+    if _client.product == 'bbe':
+        if action == 'download':
+            release = update_install.release_key(_client)
+            if not release:
+                return
+            _client.approved_release = release
+            _client.offered_release = release
+            if not at_restart:
+                _client.restart_deadline = None
+                try:
+                    _restart_file().unlink(missing_ok=True)
+                except OSError as exc:
+                    _client.approved_release = None
+                    _client.message = f'Could not clear the scheduled update: {exc}'
+                    return
+            if _client.downloaded and not getattr(_client, '_install_attempt', None):
+                return  # Already downloaded while waiting for startup to finish.
+        else:
+            _client.approved_release = None
+            _client.offered_release = None
+            _client.restart_release = None
+            _client.result = None
+            _client.downloaded = None
     if action == 'download':
         _client.downloaded=None
         _client._install_attempt=None
@@ -120,8 +217,30 @@ def register(product, installed, category):
         bl_idname=prefix+'.download_update';bl_label='Download and install update'
         def execute(self, context):
             start('download');return {'FINISHED'}
+    class Defer(bpy.types.Operator):
+        bl_idname=prefix+'.defer_update';bl_label='Install next restart'
+        def execute(self, context):
+            from . import update_install
+            release = update_install.release_key(_client)
+            if _client.busy or not release:
+                return {'CANCELLED'}
+            try:
+                path = _restart_file()
+                temporary = path.with_suffix(f'.{uuid.uuid4().hex}.tmp')
+                try:
+                    temporary.write_text(release, encoding='utf-8')
+                    temporary.replace(path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            except OSError as exc:
+                self.report({'ERROR'}, f'Could not schedule the update: {exc}')
+                return {'CANCELLED'}
+            _client.approved_release = None
+            _client.offered_release = release
+            _client.message = f"BBE {_client.result['version']} is scheduled for the next Blender launch."
+            return {'FINISHED'}
     class Auto(bpy.types.Operator):
-        bl_idname=prefix+'.auto_updates';bl_label='Download and install updates automatically'
+        bl_idname=prefix+'.auto_updates';bl_label='Check for updates at startup' if product=='bbe' else 'Download and install updates automatically'
         def execute(self, context):
             if _client.require_consent:
                 if _client.settings.get('auto_check'):
@@ -234,9 +353,15 @@ def register(product, installed, category):
         row.operator(Check.bl_idname,text='Check now',**icons.ui_icon('FILE_REFRESH'))
         row=layout.row();row.enabled=not _client.busy and bool((_client.result or {}).get('available'))
         row.operator(Download.bl_idname,**icons.ui_icon('IMPORT'))
-        layout.operator(Auto.bl_idname,text='Download and install automatically',**icons.ui_icon('CHECKBOX_HLT' if _client.settings.get('auto_check') else 'CHECKBOX_DEHLT'))
+        if product == 'bbe' and (_client.result or {}).get('available'):
+            row=layout.row();row.enabled=not _client.busy
+            row.operator(Defer.bl_idname, **icons.ui_icon('TIME'))
+        layout.operator(Auto.bl_idname,text=Auto.bl_label,**icons.ui_icon('CHECKBOX_HLT' if _client.settings.get('auto_check') else 'CHECKBOX_DEHLT'))
         layout.operator(Folder.bl_idname,**icons.ui_icon('FILE_FOLDER'))
-        layout.label(text='Verified downloads install automatically when Blender is idle.')
+        if product == 'bbe':
+            layout.label(text='Choose when to install each new release.')
+        else:
+            layout.label(text='Verified downloads install automatically when Blender is idle.')
         layout.separator();layout.operator(Report.bl_idname,**icons.ui_icon('TEXT'))
         layout.operator(Online.bl_idname,**icons.ui_icon('URL'))
         layout.separator();layout.label(text='Blender Diagnostics')
@@ -263,15 +388,27 @@ def register(product, installed, category):
     if product=='bbe':
         from .tools_menu import base_builder_menu
         base_builder_menu.bind_sidebar_visibility((Panel,))
-    for kind,cls in [('OT_check',Check),('OT_download',Download),('OT_auto',Auto),('OT_auto_choice',AutoChoice),('OT_folder',Folder),('OT_report',Report),('OT_online',Online),('OT_error_review',ErrorReview),('OT_error_prompt',ErrorPrompt),('PT_updates',Panel)]:
+    for kind,cls in [('OT_check',Check),('OT_download',Download),('OT_defer',Defer),('OT_auto',Auto),('OT_auto_choice',AutoChoice),('OT_folder',Folder),('OT_report',Report),('OT_online',Online),('OT_error_review',ErrorReview),('OT_error_prompt',ErrorPrompt),('PT_updates',Panel)]:
         cls.__name__=prefix.upper()+'_'+kind
         bpy.utils.register_class(cls);_classes.append(cls)
     _restore_errors=guard_blender(_reporter,__package__)
-    if not bpy.app.background and getattr(bpy.app,'online_access',True):_client.maybe_check()
+    if product == 'bbe':
+        bpy.app.handlers.load_pre.append(_leave_startup)
+        _startup_check()
+    elif not bpy.app.background and getattr(bpy.app,'online_access',True):
+        _client.maybe_check()
     bpy.app.timers.register(poll,first_interval=.5,persistent=True)
+
+@bpy.app.handlers.persistent
+def _leave_startup(_unused):
+    if _client is not None and getattr(_client, 'restart_deadline', None) is not None:
+        _client.restart_deadline = 0
+
 
 def poll():
     if _client is None:return None
+    if getattr(_client, 'restart_deadline', None) and bpy.data.is_dirty:
+        _leave_startup(None)
     if _offer_auto_updates():return 2.0
     diagnostic_before=_diagnostics.message
     _diagnostics.poll(online=bool(getattr(bpy.app,'online_access',False)))
@@ -301,7 +438,9 @@ def poll():
     _client.poll()
     from . import update_install
     update_install.advance(_client, __package__)
-    if not bpy.app.background and bool(getattr(bpy.app,'online_access',False)):
+    if _client.product == 'bbe':
+        _check_release_choice()
+    elif not bpy.app.background and bool(getattr(bpy.app,'online_access',False)):
         _client.maybe_check()
     if _client.busy or before!=_client.message or diagnostic_before!=_diagnostics.message:
         for window in bpy.context.window_manager.windows:
@@ -311,6 +450,8 @@ def poll():
 
 def unregister():
     global _client, _reporter, _restore_errors, _diagnostics, _error_prompt_open
+    if _leave_startup in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.remove(_leave_startup)
     if _diagnostics:_diagnostics.close();_diagnostics=None
     _error_prompt_open=False
     from . import update_install

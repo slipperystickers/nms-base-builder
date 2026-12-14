@@ -1,13 +1,15 @@
 """Native buildable knowledge plans and guarded, explicit save publication.
 
-Knowledge changes are additive; currency changes are explicit. Inventories and
-progress are preserved. Every save point is edited from its own original.
+Knowledge changes are additive; currency and quest changes are explicit.
+Every save point is edited from its own original.
 """
 import copy
 import hashlib
 import json
 import re
 from pathlib import Path
+
+from . import quest_progression
 
 RESOURCES = Path(__file__).parents[1] / 'resources'
 KEYS = json.loads((RESOURCES / 'ship_management_keys.json').read_text(encoding='utf-8'))
@@ -35,7 +37,7 @@ def get(obj, name, default=None):
 
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
-                                     separators=(',', ':')).encode('utf-8')).hexdigest()
+                                     separators=(',', ':')).encode('utf-8', errors='surrogatepass')).hexdigest()
 
 
 def _update(progress, fraction, detail):
@@ -67,6 +69,7 @@ def load_catalogue(path=None):
             raise ValueError(f'Unsupported account reward field for {identity}')
         if not isinstance(item.get('extra_save_fields', []), list) or any(field not in SAVE_FIELDS for field in item.get('extra_save_fields', [])):
             raise ValueError(f'Unsupported additional save fields for {identity}')
+    data['items'].extend(quest_progression.catalogue_rows())
     return data
 
 
@@ -168,6 +171,118 @@ def item_save_fields(item):
     return list(dict.fromkeys(([primary] if primary in SAVE_FIELDS else []) + item.get('extra_save_fields', [])))
 
 
+def _new_mission_record(name, progress, encoded):
+    """Default GcPlayerMissionProgress for a fixed chapter without a location."""
+    def field(label):
+        return KEYS[label] if encoded else label
+
+    roles = ('None', 'MissionGiver', 'MissionGiverReference', 'Primary',
+             *(f'Secondary{i}' for i in range(1, 10)))
+    participants = [
+        {field('UA'): 0, field('BuildingSeed'): [True, '0x0'],
+         field('BuildingLocation'): [0.0, 0.0, 0.0], field('ParticipantType'): {field('ParticipantType'): role}}
+        for role in roles
+    ]
+    return {field('Mission'): '^' + name, field('Progress'): progress, field('Seed'): 0,
+            field('Data'): 0, field('Stat'): 0, field('Participants'): participants}
+
+
+def progression_edits(root, context, identifier):
+    """Yield (target, key, replacement, label). A None key appends a mission."""
+    rule = quest_progression.RULES.get(identifier)
+    if rule is None:
+        raise ValueError('Unknown progression unlock')
+    state = player(root, context)
+    if 'worker' in rule:
+        index, role = rule['worker']
+        workers = get(state, 'NPCWorkers')
+        if not isinstance(workers, list) or len(workers) != 5:
+            raise ValueError('Base specialist records are missing or unsupported')
+        hired = get(workers[index], 'HiredWorker')
+        if type(hired) is not bool:
+            raise ValueError(f'The {role} recruitment record is missing or unsupported')
+        if not hired:
+            raise ValueError(f'Hire the {role} in game before completing this quest')
+    flag = rule.get('flag')
+    if flag:
+        value = get(state, flag)
+        if type(value) is not bool:
+            raise ValueError(f'{flag} is missing or unsupported')
+        if not value:
+            yield state, key(state, flag), True, flag
+    if rule.get('glyphs'):
+        value = get(state, 'KnownPortalRunes')
+        if type(value) is not int or not 0 <= value <= CURRENCY_MAX:
+            raise ValueError('Portal glyph data is missing or unsupported')
+        if (value & 0xffff) != 0xffff:
+            yield state, key(state, 'KnownPortalRunes'), value | 0xffff, 'KnownPortalRunes'
+    for field, identifiers in rule.get('knowledge', {}).items():
+        values = knowledge(root, context, field)
+        known = {v.lstrip('^') for v in values}
+        added = ['^' + value for value in identifiers if value not in known]
+        if added:
+            yield state, key(state, field), values + added, field
+    if 'missions' not in rule:
+        return
+    version = get(state, 'MissionVersion')
+    minimum, maximum = rule['versions']
+    if type(version) is not int:
+        raise ValueError('This save point has no readable mission data version')
+    if not minimum <= version <= maximum:
+        raise ValueError(f'This save point uses mission data version {version}. BBE supports {minimum}–{maximum} for this quest.')
+    records = get(state, 'MissionProgress')
+    if not isinstance(records, list):
+        raise ValueError('Mission progress data is missing or unsupported')
+    follow_up = rule.get('follow_up')
+    matched = {}
+    for entry in records:
+        name = get(entry, 'Mission')
+        if isinstance(name, str):
+            name = name.lstrip('^')
+            if name in rule['missions'] or name == follow_up:
+                if name in matched:
+                    raise ValueError(f'Multiple quest records for {name}')
+                matched[name] = entry
+    tracked = get(state, 'CurrentMissionID')
+    encoded = key(state, 'MissionProgress') != 'MissionProgress'
+    finish_specialist = False
+    for name, target in rule['missions'].items():
+        entry = matched.get(name)
+        if isinstance(target, tuple):
+            target = next(stage for first, stage in reversed(target) if version >= first)
+        if entry is None:
+            # Specialist chapters are fixed and are created on demand by the
+            # game. Only initialize them with the reviewed version-42 schema.
+            if follow_up is None or version < 42:
+                raise ValueError(f'Play this quest until chapter {name} is recorded, then save in game')
+            yield records, None, _new_mission_record(name, target, encoded), name
+        else:
+            old = get(entry, 'Progress')
+            if type(old) is not int or not -1 <= old <= 0x7fffffff:
+                raise ValueError(f'Quest chapter {name} has an unreadable progress value')
+            if old >= target:
+                continue
+            yield entry, key(entry, 'Progress'), target, name
+        if name == rule.get('final_chapter'):
+            finish_specialist = True
+        # The native empty mission ID is "^". Only release the tracker
+        # when its specific chapter is being finished in this operation.
+        if tracked in (name, '^' + name):
+            yield state, key(state, 'CurrentMissionID'), '^', 'CurrentMissionID'
+    # Each final specialist hand-in starts its repeatable mission without
+    # selecting it. A previously completed chapter must not restart that loop.
+    if finish_specialist and version >= 42:
+        entry = matched.get(follow_up)
+        if entry is None:
+            yield records, None, _new_mission_record(follow_up, 0, encoded), follow_up
+        else:
+            old = get(entry, 'Progress')
+            if type(old) is not int or not -1 <= old <= 0x7fffffff:
+                raise ValueError(f'Quest chapter {follow_up} has an unreadable progress value')
+            if old == -1:
+                yield entry, key(entry, 'Progress'), 0, follow_up
+
+
 def describe_items(roots, context, catalogue, account_root=None, progress=None):
     """All catalogue rows, including unavailable scopes, for a checkbox UI."""
     _update(progress, 0., 'Reading existing construction and technology knowledge')
@@ -203,6 +318,18 @@ def describe_items(roots, context, catalogue, account_root=None, progress=None):
                 row['known_count'] = sum(all(item['id'] in saved[name][point] for name in fields) for point in range(len(roots)))
             except ValueError as exc:
                 reason = str(exc)
+        elif field == 'Progression':
+            if not roots:
+                reason = 'No save points selected'
+            for path, root in roots.items():
+                try:
+                    edits = list(progression_edits(root, context, item['id']))
+                except ValueError as exc:
+                    reason = str(exc)
+                    if len(roots) > 1:
+                        reason += f' ({Path(path).name})'
+                    break
+                row['known_count'] += int(not edits)
         elif field == 'AccountWideSpecials':
             row['point_count'] = 1
         else:
@@ -273,6 +400,18 @@ def make_plan(roots, context, selected, catalogue, account_root=None, currencies
             if added:
                 values.extend(added)
                 changes.append(dict(path=str(path), context=context, field=field, added=added))
+        for identity in selected:
+            row = rows[identity]
+            if row.get('unlock_field') == 'Progression':
+                edits = list(progression_edits(draft, context, row['id']))
+                for obj, field, replacement, label in edits:
+                    if field is None:
+                        obj.append(replacement)
+                    else:
+                        obj[field] = replacement
+                if edits:
+                    changes.append(dict(path=str(path), context=context, field='Progression',
+                                        milestone=row['id'], added=[entry[3] for entry in edits]))
     _update(progress, .8, 'Preparing account reward changes')
     account_changes = []
     for field in sorted(ACCOUNT_FIELDS):
@@ -339,7 +478,7 @@ def read_review(paths, progress=None):
     roots = {}
     for index, path in enumerate(paths):
         _update(progress, .15 + .35 * index / len(paths), f'Loading {path.name}')
-        roots[str(path)] = SaveFile(path).load()
+        roots[str(path)] = SaveFile(path, preserve_invalid_utf8=True).load()
     _update(progress, .55, 'Verifying the source files stayed unchanged')
     if expected != ship_files.export_hashes(paths) or any(Path(p).exists() != exists for p, exists in metadata.items()):
         raise ValueError('Save files changed while opening the unlock review; reopen it')
@@ -384,4 +523,4 @@ def apply_review(review, plan, progress=None):
     if plan['account_changed']:
         from . import account_unlock_files
         return account_unlock_files.commit_bundle(changed, account, plan['account_root'], review['hashes'], progress=commit_progress)
-    return ship_files.commit_roots(changed, review['hashes'], progress=commit_progress)
+    return ship_files.commit_roots(changed, review['hashes'], progress=commit_progress, preserve_invalid_utf8=True)

@@ -70,6 +70,15 @@ with open(Path(__file__).resolve().parents[1] / "resources" / "mirror_geometry.j
     GEOMETRY_RELATIONS = json.load(_stream)
 
 
+def native_export_placement(object_id, matrix):
+    """Encode a reflected native mesh using its verified right-handed equivalent."""
+    if matrix.is_negative:
+        relation = GEOMETRY_RELATIONS.get(object_id)
+        if relation is not None:
+            return relation["target"], matrix @ Matrix(relation["matrix"])
+    return object_id, matrix
+
+
 def mirror_matrix_world_universal(object_id, old_matrix_world, axis=None,
                                   center=None, mirror_part_exist=False):
     """Reflect the world placement and compensate the native mesh's handedness.

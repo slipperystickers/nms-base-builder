@@ -18,6 +18,31 @@ class VisibilityButton(bpy.types.Operator):
 
 VisibilityButton.__name__ = 'bbe_OT_connector_visibility'
 
+class BBE_OT_curve_visibility(bpy.types.Operator):
+    bl_idname = 'bbe.curve_visibility'
+    bl_label = 'Curve Visibility'
+    bl_description = 'Hide or show BBE guide curves while keeping their parts and cables visible'
+    bl_options = {'UNDO', 'INTERNAL'}
+
+    def execute(self,context):
+        from . import curve_links
+        scene = context.scene
+        hide = not scene.get('bbe_guides_hidden',False)
+        for obj in scene.objects:
+            if obj.type!='CURVE' or obj.library:
+                continue
+            if hide:
+                if (obj.hide_viewport or obj.mode!='OBJECT' or not
+                        (obj.get('bbe_easy_curve') or obj.get('bbe_studio_guide') or curve_links.guide_id(obj))):
+                    continue
+                obj['bbe_hidden_guide'] = True
+                obj.hide_viewport = True
+            elif obj.pop('bbe_hidden_guide',False):
+                obj.hide_viewport = False
+        scene['bbe_guides_hidden'] = hide
+        return {'FINISHED'}
+
+
 def draw_connectors(layout, scene, field, brand):
     global _previews
     if _previews is None:
@@ -28,11 +53,16 @@ def draw_connectors(layout, scene, field, brand):
     row=layout.row(align=True)
     row.operator('bbe.connector_visibility',text='Hide connectors' if on else 'Show connectors',icon_value=_previews['on' if on else 'off'].icon_id)
     row.operator('bbe.connector_visibility',text='',icon='HIDE_OFF' if on else 'HIDE_ON')
+    hidden = scene.get('bbe_guides_hidden',False)
+    row.separator()
+    row.operator('bbe.curve_visibility',text='Show curves' if hidden else 'Hide curves',icon='CURVE_BEZCURVE')
+    row.operator('bbe.curve_visibility',text='',icon='HIDE_ON' if hidden else 'HIDE_OFF')
 
 
 def attach_header(callback):
     """Draw beside the native transform group without changing its layout."""
     bpy.utils.register_class(VisibilityButton)
+    bpy.utils.register_class(BBE_OT_curve_visibility)
     from . import toolbar_surface
     def record_header(owner, context):
         toolbar_surface.record(callback, owner, context)
@@ -40,6 +70,7 @@ def attach_header(callback):
     def detach():
         global _previews
         bpy.types.VIEW3D_HT_header.remove(record_header)
+        bpy.utils.unregister_class(BBE_OT_curve_visibility)
         if 'bl_rna' in VisibilityButton.__dict__:bpy.utils.unregister_class(VisibilityButton)
         if _previews is not None:
             bpy.utils.previews.remove(_previews)

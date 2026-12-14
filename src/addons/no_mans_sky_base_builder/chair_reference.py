@@ -247,10 +247,6 @@ class BBE_OT_chair_character(bpy.types.Operator):
             if self.action == 'SHOW':
                 race = self.race if self.properties.is_property_set('race') else None
                 model = choose(context, race)
-                if race and model.get(DETAIL) and context.area and context.area.type == 'VIEW_3D':
-                    shading = context.area.spaces.active.shading
-                    if shading.type == 'SOLID':
-                        shading.type = 'MATERIAL'
                 if model.get(WARNING):
                     self.report({'WARNING'}, model[WARNING])
             else:

@@ -1,3 +1,13 @@
+# Base Builder Extended 18.3.8
+
+- **Surface Grid.** Reshape an existing build with draggable points or sculpt brushes. Work across the surface or paint a smaller area, pin borders and let Auto Refine add panels where a bend needs more detail. Switch to fixed count to stay within a part budget.
+- **Blank shapes.** Block out a model before spending parts. Adjust dimensions and deformation, merge blanks into a smooth shell, sculpt it, then use Return to BBE and Populate shell.
+- **Shape Studio.** Adjust ellipse profiles, merge colored 2D layers and preview Match Curve on the target surface. Edit mirrored shapes independently, repopulate deleted panels and bend a cone by dragging its tip.
+- **Curve Studio.** Moved and replaced duplicates keep following their guides. Hide curves from the top bar and reconnect deleted guides when recovery data is available. Axis and edge repeats leave independent parts.
+- **Building and export.** Chair references preserve viewport shading. Moving parts keep a visible outline. Review placement scale before writing a build to a save.
+- **Equipment and unlocks.** Manage ships, exosuits and multi-tools, preview equipment and assemble staffs. Review account rewards and save-specific progression separately before applying changes.
+- **Performance and cleanup.** Repeated imports reuse painted models and release unused copies when clearing a build. Curve controls do less work on redraw. Surface Grid and sculpting spend less time measuring parts and locating brush hits. Closing inventory views releases cached artwork readers.
+
 # Base Builder Extended 18.3.7
 
 - **Electrical circuits.** Place logic gates, timers, counters, scoreboards and an adjustable step sequencer from the Logic menu. Test circuits in Blender with switches, lights and animated doors.

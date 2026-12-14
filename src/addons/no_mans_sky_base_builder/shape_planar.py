@@ -69,7 +69,7 @@ def clip(poly,axis,bound,sign):
     return out
 
 
-def outlined_fill(vertices,pitch,footprint,percent,budget):
+def outlined_fill(vertices,pitch,footprint,percent,budget,rim_flags=None):
     """Lay an edge-parallel band, then cover only the polygon inside that band."""
     fw,fh,_,left,right,bottom,top=footprint
     if min(fw/(right-left),fh/(top-bottom))<.87:
@@ -195,6 +195,7 @@ def outlined_fill(vertices,pitch,footprint,percent,budget):
             del leaves[key]
             for child in children:insert(child)
     for i,(_,pos,scale,_,_,ux,uy,border,_) in enumerate(leaves.values()):
+        if rim_flags is not None:rim_flags.append(border)
         relief=-radius*.00012*((0 if border else 2)+(i*.61803398875)%1)
         yield Vector((*pos,relief)),Vector((ux,uy,0)),scale
 

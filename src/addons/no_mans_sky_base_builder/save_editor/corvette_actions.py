@@ -406,6 +406,7 @@ class BBE_OT_corvette_export(bpy.types.Operator):
     bl_idname = 'bbe.corvette_export'
     bl_translation_context = "BBEExtendedInterface"
     bl_label = 'Export Corvette to Save'
+    scale_reviewed: bpy.props.BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
     bl_description = ('Review exporting current scene parts over a selected ship or to a new empty slot. '
                       'Writes the game save after confirmation with backups; Blender Undo does not undo save-file writes')
     dialog_key: bpy.props.StringProperty(options={'HIDDEN'})
@@ -421,6 +422,10 @@ class BBE_OT_corvette_export(bpy.types.Operator):
     confirm_duplicates: bpy.props.BoolProperty(name='Replace all duplicate builds linked to this slot', default=False)
 
     def invoke(self, context, event):
+        from ..export_scale import before_export
+        review = before_export(self, context)
+        if review is not None:
+            return review
         try:
             context.scene.nms_save_data.refresh_before_export()
             self._s = snapshot(context)

@@ -65,6 +65,40 @@ def kind(base):
     return get(get(base, 'BaseType', {}), 'PersistentBaseTypes', '')
 
 
+def clean_equipment_name(value):
+    if not isinstance(value,str) or any(ord(c)<32 or ord(c)==127 for c in value):
+        raise ValueError('Enter a single-line name.')
+    value = value.strip()
+    if len(value.encode('utf-8')) > 31:
+        raise ValueError('The game allows up to 31 UTF-8 bytes for this name.')
+    return value
+
+
+def rename_ship(root, context, index, name):
+    fleet = ships(root,context)
+    if type(index) is not int or not 0 <= index < len(fleet) or not occupied(fleet[index]):
+        raise ValueError('Select an owned ship to rename.')
+    ship = fleet[index]
+    name = clean_equipment_name(name)
+    if name == get(ship,'Name',''):
+        return False
+    # Ships and bases always have a Resource / BaseType field. Use the
+    # record's spelling for Name even when the save omits an empty name.
+    if corvette(ship):
+        bases = get(player(root,context),'PersistentPlayerBases',[])
+        if not isinstance(bases,list):
+            raise ValueError('The saved Corvette build list is unreadable. Review Ship Links before renaming it.')
+        matches = [b for b in bases
+                   if kind(b)=='PlayerShipBase' and type(get(b,'UserData')) is int and get(b,'UserData')==index]
+        if len(matches) > 1:
+            raise ValueError('Multiple builds refer to this ship slot. Review Ship Links before renaming it.')
+        if matches:
+            base = matches[0]
+            base['Name' if 'BaseType' in base else key(base,'Name')] = name
+    ship['Name' if 'Resource' in ship else key(ship,'Name')] = name
+    return True
+
+
 def link_issues(root, context):
     """Describe uncertain ownership without changing or guessing any links."""
     owned = ships(root, context)
@@ -121,6 +155,15 @@ def inventory_edit_context(original, draft, context):
     before, after = ships(original, context), ships(draft, context)
     allowed = list(before)
     put(expected_player, 'ShipOwnership', allowed)
+    # Replay only the name edit and its uniquely linked Corvette build on detached records.
+    if any(get(old,'Name') != get(new,'Name') for old,new in zip(before,after)):
+        bases = get(expected_player,'PersistentPlayerBases')
+        if isinstance(bases,list):
+            put(expected_player,'PersistentPlayerBases',[dict(b) if isinstance(b,dict) else b for b in bases])
+        for index,(old_ship,new_ship) in enumerate(zip(before,after)):
+            if occupied(old_ship) and get(old_ship,'Name') != get(new_ship,'Name'):
+                allowed[index] = dict(old_ship)
+                rename_ship({context_key:expected_context},context,index,get(new_ship,'Name'))
     for index, (old_ship, new_ship) in enumerate(zip(before, after)):
         if not occupied(old_ship):
             continue
@@ -156,7 +199,7 @@ def validate_draft(original, draft):
         expected[context_key] = inventory_edit_context(original, draft, context)
         if expected[context_key] != draft[context_key]:
             label = 'Expedition' if context == 'Season' else 'Main'
-            raise ValueError(f'{label}: uncertain ownership records changed. Only inventory, class and stat edits can be saved in this context.')
+            raise ValueError(f'{label}: uncertain ownership records changed. Review Ship Links before changing fleet ownership.')
     if expected != draft:
         raise ValueError('Unexpected data outside the ship draft changed; reopen Ship Management.')
 
@@ -366,6 +409,55 @@ def move_item(inv, start, end):
         if pos == start or pos == end:
             target = end if pos == start else start
             item['Index'] = dict(X=target[0], Y=target[1])
+
+
+SUPERCHARGES_BY_CLASS = {'C': 1, 'B': 2, 'A': 3, 'S': 4}
+
+
+def _supercharge(x, y):
+    return {'Index': {'X': x, 'Y': y}, 'Type': {'InventorySpecialSlotType': 'TechBonus'}}
+
+
+def add_supercharge(inv, pos):
+    cell = dict(X=pos[0], Y=pos[1])
+    if cell not in inv.get('ValidSlotIndices', []):
+        raise ValueError('Choose an unlocked technology slot.')
+    if any(entry['Index'] == cell for entry in inv.get('SpecialSlots', [])):
+        raise ValueError('That slot already has a special effect.')
+    inv.setdefault('SpecialSlots', []).append(_supercharge(*pos))
+
+
+def remove_supercharge(inv, pos):
+    cell = dict(X=pos[0], Y=pos[1])
+    for entry in inv.get('SpecialSlots', []):
+        if entry['Index'] == cell and entry['Type']['InventorySpecialSlotType'] == 'TechBonus':
+            inv['SpecialSlots'].remove(entry)
+            return
+    raise ValueError('Choose an existing hyperslot.')
+
+
+def ensure_class_supercharges(inv, grade):
+    """Fill the class allowance, retaining custom and still-locked special cells."""
+    if grade not in SUPERCHARGES_BY_CLASS:
+        raise ValueError('Choose C, B, A or S class.')
+    entries = inv.get('SpecialSlots', [])
+    remaining = SUPERCHARGES_BY_CLASS[grade] - sum(
+        entry['Type']['InventorySpecialSlotType'] == 'TechBonus' for entry in entries)
+    if remaining <= 0:
+        return
+    occupied = {(entry['Index']['X'], entry['Index']['Y']) for entry in entries}
+    # Prefer immediately usable cells. Like native tools, a small inventory can
+    # have dormant supercharges revealed by later slot unlocks.
+    unlocked = [(p['X'], p['Y']) for p in inv.get('ValidSlotIndices', [])]
+    cells = unlocked + [(x,y) for y in range(inv['Height']) for x in range(inv['Width'])]
+    for x,y in cells:
+        if (x,y) in occupied:
+            continue
+        inv.setdefault('SpecialSlots', []).append(_supercharge(x, y))
+        occupied.add((x,y))
+        remaining -= 1
+        if remaining == 0:
+            break
 
 
 def move_supercharge(inv, pos, target):

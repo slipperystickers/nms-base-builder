@@ -1080,10 +1080,14 @@ class MenuSurface:
         # Immediate edits stay open; dialogs and viewport tools take over input.
         keep=bool(cls and not hasattr(cls,'modal') and
                   (mode.startswith('EXEC') or not hasattr(cls,'invoke')))
-        if identifier in {'object.nms_connect','bbeplus.connect'}:keep=False
+        if identifier in {'object.nms_connect','bbeplus.connect','bbe.raw_save_json',
+                          'bbe.ship_management','bbe.equipment_management'}:keep=False
+        # Hand input back to the blank card or the native sculpt brush.
+        if identifier in {'bbe.blank_sculpt_control','bbe.merge_blanks','bbe.select_blanks','bbe.blank_merge_menu'}:
+            keep=False
         # These execute-only launchers open Curve Suite indirectly. Its modal
         # tools must receive the next viewport event, just like cable placement.
-        if identifier.split('.')[-1] in {'duplicate_axis','duplicate_edge_path','align_geometry','start_shape','shape_assets','curve_add','curve_draw','curve_from_surface','curve_array','curve_studio','nms_duplicate_along_curve'}:
+        if identifier.split('.')[-1] in {'duplicate_axis','duplicate_edge_path','align_geometry','start_shape','add_blank','blank_menu','shape_assets','curve_add','bind_parts_to_curve','reconnect_curve','curve_draw','curve_from_surface','curve_array','curve_studio','nms_duplicate_along_curve'}:
             keep=False
         if not keep:self.finish()
         def run():

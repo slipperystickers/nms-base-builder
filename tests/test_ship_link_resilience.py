@@ -36,6 +36,44 @@ def fixture(problem=None, context='Main', raw=False):
 
 
 class LinkResilienceTests(unittest.TestCase):
+    def test_rename_preserves_other_builds_and_ships(self):
+        for raw in (False,True):
+            original = fixture()
+            fleet = core.ships(original,'Main')
+            fleet[1] = copy.deepcopy(fleet[0])
+            fleet[1]['Resource']['Filename'] = 'MODELS/COMMON/SPACECRAFT/FIGHTER.SCENE.MBIN'
+            bases = core.get(core.player(original,'Main'),'PersistentPlayerBases')
+            bases.append({'Name':'Other base','BaseType':{'PersistentBaseTypes':'HomePlanetBase'},'UserData':0})
+            if raw:
+                original = core.translate(original,False)
+            draft = copy.deepcopy(original)
+            self.assertTrue(core.rename_ship(draft,'Main',0,'Nova'))
+            self.assertTrue(core.rename_ship(draft,'Main',1,'Explorer'))
+            decoded = core.translate(draft)
+            self.assertEqual([s['Name'] for s in core.ships(decoded,'Main')[:2]],['Nova','Explorer'])
+            self.assertEqual([b['Name'] for b in core.player(decoded,'Main')['PersistentPlayerBases']],['Nova','Other base'])
+            self.assertEqual(core.player(decoded,'Main')['PrimaryShip'],0)
+            core.validate_draft(original,draft)
+
+    def test_rename_rejects_ambiguous_link_before_modifying_draft(self):
+        draft = fixture('duplicate')
+        old = copy.deepcopy(draft)
+        with self.assertRaisesRegex(ValueError,'Multiple builds'):
+            core.rename_ship(draft,'Main',0,'Nova')
+        self.assertEqual(draft,old)
+
+    def test_unnamed_corvette_uses_native_key_spelling(self):
+        for raw in (False,True):
+            root = fixture(raw=raw)
+            ship = core.ships(root,'Main')[0]
+            base = core.get(core.player(root,'Main'),'PersistentPlayerBases')[0]
+            field = core.key(ship,'Name')
+            ship.pop(field,None)
+            base.pop(field,None)
+            core.rename_ship(root,'Main',0,'Nova')
+            self.assertEqual(ship[field], 'Nova')
+            self.assertEqual(base[field], 'Nova')
+
     def test_known_failures_can_be_inspected_without_mutation(self):
         for problem in ('duplicate', 'wrong_ship', 'missing_build', 'malformed_build', -1, 12, '0', True):
             for raw in (False, True):

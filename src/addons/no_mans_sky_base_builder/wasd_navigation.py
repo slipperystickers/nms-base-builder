@@ -103,6 +103,7 @@ class BBE_OT_wasd_navigation(bpy.types.Operator):
     bl_options = {'BLOCKING', 'GRAB_CURSOR'}
     from_alignment: bpy.props.BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
     from_repeat: bpy.props.BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    from_surface_grid: bpy.props.BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     @classmethod
     def poll(cls, context):
@@ -127,6 +128,11 @@ class BBE_OT_wasd_navigation(bpy.types.Operator):
             from . import repeat_along
             self._owner = repeat_along._sessions.get(context.area.as_pointer())
             if self._owner is None:
+                return {'CANCELLED'}
+        elif self.from_surface_grid:
+            from . import shape_bend_ui
+            self._owner = shape_bend_ui._pickers.get(context.area.as_pointer())
+            if self._owner is None or self._owner.window != context.window or not self._owner.alive:
                 return {'CANCELLED'}
         elif event.type != 'RIGHTMOUSE':
             return {'PASS_THROUGH'}

@@ -1,6 +1,6 @@
 """Install verified updates through Blender's own package manager."""
 from pathlib import Path
-import hashlib, json, zipfile
+import hashlib, json, time, zipfile
 
 def validate_archive(path, result, product, blender_version):
     asset=result['asset']
@@ -220,6 +220,36 @@ def cancel_pending():
     _resume_browsers()
 
 
+def release_key(client):
+    result = client.result or {}
+    digest = (result.get('asset') or {}).get('digest')
+    if result.get('available') and result.get('version') and digest:
+        return result['version'] + '/' + digest
+    return None
+
+
+def startup_install_safe(client):
+    import bpy
+    deadline = getattr(client, 'restart_deadline', None)
+    return deadline is not None and time.monotonic() < deadline and not bpy.data.is_dirty
+
+
+def install_approved(client):
+    if client.product != 'bbe':
+        return True
+    release = release_key(client)
+    if not release or release != getattr(client, 'approved_release', None):
+        return False
+    if getattr(client, 'restart_deadline', None) is not None and not startup_install_safe(client):
+        client.approved_release = None
+        client.restart_release = None
+        client.offered_release = None
+        client._install_attempt = None
+        client.message = 'Startup has finished. Choose when to install the downloaded update.'
+        return False
+    return True
+
+
 def advance(client, package):
     """Called on the main thread; defer replacing code during user operations."""
     global _pending
@@ -227,6 +257,8 @@ def advance(client, package):
     if bpy.app.background or client.busy or _pending:
         return
     if client.downloaded:
+        if not install_approved(client):
+            return
         token = str(client.downloaded)
         if getattr(client, '_install_attempt', None) == token:
             return
@@ -249,6 +281,7 @@ def advance(client, package):
                 client.message = 'Update was not installed: ' + str(exc)
                 return
         client._install_attempt = token
+        selected_release = release_key(client)
         try:
             path = validate_archive(client.downloaded, client.result, client.product, bpy.app.version)
         except Exception as exc:
@@ -258,6 +291,10 @@ def advance(client, package):
         _pause_browsers()
         def apply():
             global _pending
+            if release_key(client) != selected_release or not install_approved(client):
+                _pending = None
+                _resume_browsers()
+                return None
             reason = wait_reason()
             if reason:
                 client.message = 'Update downloaded. ' + reason
@@ -281,7 +318,7 @@ def advance(client, package):
             return None
         _pending = apply
         bpy.app.timers.register(apply, first_interval=.25, persistent=True)
-    elif (bpy.app.online_access and client.settings.get('auto_check', False)
+    elif (client.product != 'bbe' and bpy.app.online_access and client.settings.get('auto_check', False)
           and (client.result or {}).get('available')
           and getattr(client, '_auto_download_attempt', None) != client.result['version']):
         client._auto_download_attempt = client.result['version']

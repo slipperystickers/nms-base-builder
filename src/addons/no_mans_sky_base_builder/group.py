@@ -8,7 +8,7 @@ import time
 from mathutils import Matrix, Vector
 import uuid
 
-from .utils import blend_utils, materials_v2, mirror_utils, dictionary
+from .utils import blend_utils, materials_v2, mirror_utils, dictionary, curve_pivot
 from . import part_controls
 from .part import Part
 from .part_overrides.fossil_models import resolve_model_id
@@ -100,6 +100,7 @@ class Group:
                 continue
             if Group.PROP_OBJECT_ID not in obj:
                 continue
+            matrix_local = curve_pivot.canonical_matrix(obj, matrix_local)
             matrix_list = [list(row) for row in matrix_local]
 
             cache = {
@@ -212,6 +213,7 @@ class Group:
         current_matrix = merged_object.matrix_world.copy()
         transform_matrix = clean_matrix.inverted() @ current_matrix
 
+        merged_object.data.pop(curve_pivot.CURVE_OFFSET, None)
         merged_object.data.transform(transform_matrix)
 
         # Apply the clean matrix (this sets the new location and local axes)
@@ -316,6 +318,33 @@ class Group:
         return True
 
     @staticmethod
+    def restore_member(source, entry, world):
+        member = _builder_v2().add_part(resolve_model_id(entry), source.get('UserData', entry.get('UserData', 0)),
+                                     high_res=materials_v2.is_high_res(source), build_rigs=False)
+        if not member:
+            raise ValueError(f"Could not restore {entry['ObjectID']} from {source.name}.")
+        obj = member.object
+        try:
+            part_controls.restore_display(obj, entry)
+            for key in ('Timestamp', 'Message', 'bbe_bubble_shape'):
+                if key in entry:
+                    obj[key] = entry[key]
+            if 'bbe_supply_roll' in entry:
+                obj.bbe_supply_roll = entry['bbe_supply_roll']
+            # Keep the group member in the same collections as the assembly it came from.
+            for coll in source.users_collection:
+                if coll not in obj.users_collection:
+                    coll.objects.link(obj)
+            for coll in list(obj.users_collection):
+                if coll not in source.users_collection:
+                    coll.objects.unlink(obj)
+            obj.matrix_world = world
+            return obj
+        except Exception:
+            bpy.data.objects.remove(obj, do_unlink=True)
+            raise
+
+    @staticmethod
     def ungroup_objects( builder, parent_obj):
         """
         Restores grouped objects back to their original state from cache.
@@ -416,6 +445,7 @@ class Group:
             if normalized_cache:
                 from .utils import mirror_pivot
                 matrix_world = mirror_pivot.native_matrix(matrix_world, object_id)
+            object_id, matrix_world = mirror_utils.native_export_placement(object_id, matrix_world)
             for field, axis, column in (('Up', 'Y', 1), ('At', 'Z', 2)):
                 if field == 'At' and object_id in ('U_POWERLINE', 'U_PIPELINE', 'U_PORTALLINE', 'U_BYTEBEATLINE'):
                     continue  # A coincident cable can have a zero At direction.
@@ -840,6 +870,8 @@ class Group:
             return None, None
 
         mesh = scratch_group.data
+        if curve_pivot.CURVE_OFFSET in group_obj.data:
+            mesh[curve_pivot.CURVE_OFFSET] = list(group_obj.data[curve_pivot.CURVE_OFFSET])
         bpy.data.objects.remove(scratch_group, do_unlink=True)
         return mesh, representative_user_data
 

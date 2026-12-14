@@ -9,6 +9,7 @@ from test_support import module, addon
 
 v = module('builder_v2')
 curve = module('utils.curve')
+links = module('curve_links')
 studio = module('curve_tools')
 select = module('utils.blend_utils').select
 cables = module('cable_connections')
@@ -33,6 +34,9 @@ with bpy.context.temp_override(area=area,region=region):
             assert bpy.ops.object.nms_duplicate_along_curve(number_of_objects=3) == {'FINISHED'}
         followers = curve.get_all_curve_children(guide)
         assert len(followers) == (10 if studio_action else 3)
+        assert guide.get(links.GUIDE) and links.has_followers(guide)
+        assert 'CurveID' not in guide and 'has_linked_objects' not in guide
+        assert all(f.get(links.PARENT) == guide.name and 'curve_parent' not in f for f in followers)
         for follower in followers:
             entries = module('group').Group.serialise(follower)
             assert {x['ObjectID'].lstrip('^') for x in entries} == {'W_WALL','W_FLOOR'}
@@ -42,7 +46,7 @@ with bpy.context.temp_override(area=area,region=region):
         name = guide.name
         select(followers[0])
         assert bpy.ops.object.nms_curve_delete() == {'FINISHED'}
-        assert name not in bpy.data.objects and not any(o.get('curve_parent')==name for o in bpy.data.objects)
+        assert name not in bpy.data.objects and not any(links.parent_name(o)==name for o in bpy.data.objects)
 
     # A grouped seed can be combined with another part without nesting game records.
     group = next(o for o in bpy.context.scene.objects if o.get('GroupID'))

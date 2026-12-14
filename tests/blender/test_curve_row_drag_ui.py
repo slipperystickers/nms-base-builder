@@ -78,6 +78,33 @@ def exercise():
         yield .4
         check(end=='RET')
     print('PASS viewport pick, selected row, live G drag, cancel and confirm',flush=True)
+    # Move a single copy along a curved guide without calling the follow timer manually.
+    part=row[3]
+    studio.choose(ctx,[part])
+    path=next(c for c in part.constraints if c.type=='FOLLOW_PATH')
+    start=path.offset_factor
+    yield .25
+    for end in ('ESC','RET'):
+        win.event_simulate(type='MOUSEMOVE',value='NOTHING',x=mx,y=my)
+        yield .25
+        key('G')
+        yield .25
+        win.event_simulate(type='MOUSEMOVE',value='NOTHING',x=mx+72,y=my+12)
+        yield .35
+        world=part.matrix_world.copy()
+        assert abs(path.offset_factor-start)<.0001
+        for value in ('PRESS','RELEASE'):
+            win.event_simulate(type=end,value=value,x=mx+72,y=my+12)
+        yield .5
+        if end=='ESC':
+            assert 'bbe_path_station' not in part
+        else:
+            assert abs(path.offset_factor-start)>.001,(path.offset_factor,start,part.location)
+            assert abs(part['bbe_path_station']-path.offset_factor)<.0001
+            assert (world.translation-part.matrix_world.translation).length<.001
+            assert world.to_quaternion().rotation_difference(part.matrix_world.to_quaternion()).angle<.002
+            assert len(parts.get_all_curve_children(guide))==len(row)
+    print('PASS single follower grab, cancel and reanchor on arc',flush=True)
     bpy.ops.wm.quit_blender()
 
 steps=exercise()

@@ -42,7 +42,8 @@ def handle_key(edit, context, event):
             edit.update(text=value, anchor=lo+len(replacement), caret=lo+len(replacement))
 
 
-def draw(edit, shader, s, x, y, w, h):
+def text_geometry(edit, s, x, w):
+    """Visible text and selection positions in region pixels."""
     blf.size(0, 13*s)
     value, caret = edit['text'], edit['caret']
     left, available = x+7*s, max(8, w-16*s)
@@ -55,10 +56,15 @@ def draw(edit, shader, s, x, y, w, h):
         visible = visible[:-1]
     def position(i):
         return left + blf.dimensions(0,visible[:max(0, i-first)])[0]
-    lo, hi = sorted((position(edit['anchor']), position(caret)))
+    return first, visible, left, position(edit['anchor']), position(caret)
+
+
+def draw(edit, shader, s, x, y, w, h):
+    first, visible, left, anchor, px = text_geometry(edit, s, x, w)
+    lo, hi = sorted((anchor, px))
     if hi > lo:
         paint.rounded(shader, lo,y+6*s,hi-lo,h-12*s,2*s,ui.HOVER)
     paint.text(visible,left,y+h/2-4*s,13*s,ui.TEXT)
-    px = position(caret)
     paint.line(shader,(px,y+8*s),(px,y+h-8*s),1.3*s,ui.ACCENT)
+    return first, visible, left
 

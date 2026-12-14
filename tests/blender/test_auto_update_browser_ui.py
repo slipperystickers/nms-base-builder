@@ -29,6 +29,7 @@ client.downloaded=repo/'dist/no_mans_sky_base_builder-18.2.39.zip'
 client.result={'available':True,'version':'18.2.39','asset':{
     'size':client.downloaded.stat().st_size,
     'digest':'sha256:'+hashlib.file_digest(client.downloaded.open('rb'),'sha256').hexdigest()}}
+client.approved_release = helper.release_key(client)
 started=time.monotonic();stage=0
 
 def check():

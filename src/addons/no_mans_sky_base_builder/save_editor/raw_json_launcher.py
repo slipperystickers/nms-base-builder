@@ -6,7 +6,7 @@ import subprocess
 import bpy
 
 from . import backup_policy, raw_json_core
-from ..furby_errors import report_error
+from .save_editor_utils import ShowMessageBox
 
 
 class BBE_OT_raw_save_json(bpy.types.Operator):
@@ -41,8 +41,11 @@ class BBE_OT_raw_save_json(bpy.types.Operator):
                              creationflags=subprocess.CREATE_NO_WINDOW)
             self.report({'INFO'}, f'Opening advanced JSON editor for {selected.name}')
             return {'FINISHED'}
+        except raw_json_core.GameRunningError as exc:
+            ShowMessageBox(str(exc), title='Close No Man’s Sky', icon='ERROR')
+            return {'CANCELLED'}
         except Exception as exc:
-            report_error(self, {'ERROR'}, str(exc))
+            ShowMessageBox(str(exc), title='Raw Save JSON unavailable', icon='ERROR')
             return {'CANCELLED'}
 
 

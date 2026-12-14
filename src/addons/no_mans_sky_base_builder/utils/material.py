@@ -8,7 +8,7 @@ import bpy
 
 from .. import curve_links
 from ..utils import python as python_utils
-from ..utils import userdata
+from ..utils import userdata, curve_pivot
 
 # Get Colour Information.
 FILE_PATH = os.path.dirname(os.path.realpath(__file__))
@@ -411,7 +411,7 @@ def optimise_materials():
                 continue
 
             user_data = obj.get("UserData")
-            key = (obj_id, user_data)
+            key = (obj_id, user_data, tuple(obj.data.get(curve_pivot.CURVE_OFFSET, ())))
 
             if key not in unique_materials:
                 # Ensures that data block is not shared by any other object

@@ -30,6 +30,14 @@ for high in (False,True):
     bpy.context.view_layer.update()
     group=Group.group_objects([first,second],frame)
     assert group is not None
+    # Project files predating display-pivot caches can be inspected during a
+    # sidebar redraw. Convert a temporary copy and leave the stored cache alone.
+    marker=Group.PROP_DISPLAY_PIVOT_CACHE
+    del group[marker]
+    cache_before=group[Group.PROP_CHILD_CACHE]
+    assert len(addon.BUILDER.object_records(read_only=True))==2
+    assert marker not in group and group[Group.PROP_CHILD_CACHE]==cache_before
+    group[marker]=True
     before=points([group])
     bpy.ops.object.select_all(action='DESELECT')
     group.select_set(True)

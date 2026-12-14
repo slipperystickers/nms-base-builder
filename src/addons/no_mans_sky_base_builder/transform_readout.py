@@ -13,6 +13,7 @@ _transform_ops = {'TRANSFORM_OT_rotate', 'TRANSFORM_OT_translate', 'TRANSFORM_OT
 # lines. Scope its lifetime to an interactive transform in the originating view.
 _pending_views = {}
 _hidden_views = {}
+_native_only = False
 
 
 def transform_running(window):
@@ -38,7 +39,9 @@ def update_overlays():
         key = win.as_pointer()
         spaces = [area.spaces.active for area in win.screen.areas if area.type == 'VIEW_3D']
         active = win.view_layer.objects.active
-        if (active and active.mode == 'OBJECT' and
+        if (not _native_only and active and active.mode == 'OBJECT' and active.type == 'MESH'
+                and win.scene.transform_orientation_slots[0].type == 'LOCAL'
+                and win.scene.tool_settings.transform_pivot_point == 'INDIVIDUAL_ORIGINS' and
                 any(tag in active for tag in ('ObjectID', 'GroupID', 'curve_parent', 'bbe_curve_parent',
                                               'CurveID', 'bbe_curve_id')) and transform_running(win)):
             # A gizmo can start its transform before the first depsgraph update.
@@ -50,6 +53,14 @@ def update_overlays():
             target = spaces[0] if len(spaces) == 1 else next(
                 (space for space in spaces if space.as_pointer() == _pending_views.get(key)), None)
             if target and target.overlay.show_overlays:
+                # Only multiple local axes need guide suppression. Keep Blender's
+                # native outlines and grid for individual parts and prefabs.
+                if target.region_3d.use_clip_planes or target.shading.type == 'WIREFRAME':
+                    continue
+                selected = win.view_layer.objects.selected
+                if len(selected) < 2 or any(obj.type != 'MESH' or obj.display_type in {'WIRE', 'BOUNDS'}
+                                            for obj in selected):
+                    continue
                 target.overlay.show_overlays = False
                 _hidden_views[target.as_pointer()] = key
         else:
@@ -69,7 +80,9 @@ def restore_overlays(window_key=None):
             for space in area.spaces:
                 if space.type == 'VIEW_3D' and space.as_pointer() in pending:
                     space.overlay.show_overlays = True
+    from . import transform_outline
     for ptr in pending:
+        transform_outline.release(ptr)
         del _hidden_views[ptr]
 
 
@@ -85,6 +98,9 @@ def clear(*_):
     restore_overlays()
     _pending_views.clear()
     _readouts.clear()
+    from . import transform_grid, transform_outline
+    transform_grid.clear()
+    transform_outline.clear()
 
 
 def _texture(pixels):
@@ -162,6 +178,23 @@ def position(context, texture):
     width = min(texture.width, max(1, right-left-2*pad))
     height = texture.height * width / texture.width
     return (round(left+(right-left-width)/2), max(0, round(top-height-pad))), width, height
+
+
+def draw_alignment_grid():
+    # Blender gates its per-object guides and floor grid with one overlay flag.
+    # Only replace the grid in a view where BBE suppressed those guides.
+    global _native_only
+    if _native_only or bpy.context.space_data.as_pointer() not in _hidden_views:
+        return
+    from . import transform_grid, transform_outline
+    try:
+        transform_grid.draw(bpy.context)
+        if bpy.context.space_data.overlay.show_outline_selected:
+            transform_outline.draw(bpy.context)
+    except (RuntimeError, MemoryError, SystemError) as exc:
+        # The overlay timer restores Blender's drawing outside the draw callback.
+        _native_only = True
+        print('BBE falling back to native transform overlays:', exc)
 
 
 def draw():

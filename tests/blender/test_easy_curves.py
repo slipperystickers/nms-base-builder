@@ -109,7 +109,8 @@ class Layout:
  def prop(self,obj,name,**kwargs):self.fields.append(name)
 builder_layout=Layout()
 module('tools.build_tool_presentation').NMS_PT_tools_panel.draw(SimpleNamespace(layout=builder_layout,toolbar_group='builder_tools'),bpy.context)
-assert {'location','rotation_euler','uniform_scale'}<=set(builder_layout.fields)
+assert {'location','rotation_euler','uniform_scale'}.isdisjoint(builder_layout.fields)
+assert 'bbe.toggle_auto_snap' in builder_layout.ops
 assert 'object.nms_duplicate' in builder_layout.ops
 assert 'object.nms_duplicate_along_curve' not in builder_layout.ops
 curve_layout=Layout();c.draw_controls(curve_layout,bpy.context)

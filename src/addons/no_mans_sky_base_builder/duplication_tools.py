@@ -37,6 +37,8 @@ def create_axis(context,sources,axis='X',count=3,spacing=None,space='GLOBAL'):
     except Exception:
         if guide.name in bpy.data.objects:bpy.data.objects.remove(guide,do_unlink=True)
         raise
+    guide['bbe_repeat_combined_seeds'] = len(sources) > 1 and all(o.get('ObjectID') for o in sources)
+    track_repeat(context, guide)
     return guide
 
 def matching_edge(obj, target, start, direction):
@@ -154,6 +156,8 @@ def finish_edge(context,guide,names,limits=(0.,1.),traced=None):
     backend.make_array(context,guide,sources,3)
     if contact is None:guide['bbe_curve_spacing']=curve_studio.spacing(guide)
     else:anchor_repeat(guide,sources,contact)
+    guide['bbe_repeat_combined_seeds'] = len(sources) > 1 and all(o.get('ObjectID') for o in sources)
+    track_repeat(context, guide)
     return guide
 
 def step(guide):
@@ -317,6 +321,240 @@ def change_axis(guide,axis,space=None):
     curve_tools.refresh(guide)
     backend.restore_first_pose(guide,pose)
 
+# Only repeats opened for editing participate. A file can contain ordinary,
+# editable curve arrays and old unfinished repeats; loading it is read-only.
+_pending_repeats = {}
+_edited_repeats = set()
+
+
+def repeat_guide(obj):
+    if obj is None:
+        return None
+    candidates = (obj,) if obj.type == 'CURVE' else (
+        link.target for link in obj.constraints if link.type == 'FOLLOW_PATH')
+    for guide in candidates:
+        if (guide and guide.type == 'CURVE' and not guide.library
+                and guide.get('bbe_repeat_kind') in {'AXIS', 'EDGE'}):
+            return guide
+    return None
+
+
+def _copies(guide):
+    # The actual constraint remains authoritative if the guide has been renamed.
+    return [obj for obj in bpy.data.objects if obj.constraints and repeat_guide(obj) == guide and obj != guide]
+
+
+def repeat_targets(objects):
+    """Expand a selected temporary guide without changing the selection or scene."""
+    targets = []
+    for obj in objects:
+        targets.extend(_copies(obj) if obj.type == 'CURVE' and repeat_guide(obj) else [obj])
+    return list(dict.fromkeys(targets))
+
+
+def _restore_selection(context, selected, active):
+    # add_part may have selected a new object while unpacking station bundles.
+    layer = context.view_layer
+    for obj in context.selected_objects:
+        if obj not in selected:
+            obj.select_set(False)
+    for obj in selected:
+        if layer.objects.get(obj.name) is not None:
+            obj.select_set(True)
+    if active and layer.objects.get(active.name) is not None:
+        layer.objects.active = active
+    elif layer.objects.active is None and selected:
+        layer.objects.active = next((obj for obj in selected if layer.objects.get(obj.name)), None)
+
+
+def _bake(context, guides, targets, keep_targets):
+    """Detach at evaluated poses; allocate all replacement parts before removing guides."""
+    from . import curve_assembly, repeat_removal
+    from .group import Group
+    from .utils import collection_utils, curve, materials_v2
+
+    context.view_layer.update()
+    selected = list(context.selected_objects)
+    active = context.view_layer.objects.active
+    replacements = {}
+    rows = [(guide, [(obj, obj.matrix_world.copy()) for obj in _copies(guide)]) for guide in guides]
+    retained = set(repeat_targets(targets)) if keep_targets else set()
+    created = []
+    try:
+        with materials_v2.defer_shared_data():
+            for guide, poses in rows:
+                if not guide.get('bbe_repeat_combined_seeds'):
+                    continue
+                for obj, _ in poses:
+                    if not obj.get('GroupID') or obj in retained:
+                        continue
+                    entries, _ = Group.extract_cached_data(obj, read_only=True)
+                    if not entries:
+                        raise ValueError(f'Cannot unpack the repeat station {obj.name}.')
+                    members = []
+                    for entry in entries.values():
+                        world = Group.restore_matrix_world(obj, entry)
+                        part = Group.restore_member(obj, entry, world)
+                        members.append(part)
+                        created.append(part)
+                    replacements[obj] = members
+    except Exception:
+        if created:
+            bpy.data.batch_remove(created)
+        _restore_selection(context, set(selected), active)
+        raise
+
+    deleted = []
+    data = []
+    destination = collection_utils.get_collection(collection_utils.UNLINKED_CURVE_OBJ_COL)
+    for guide, poses in rows:
+        repeat_removal.forget(guide)
+        _pending_repeats.pop(guide.session_uid, None)
+        finished = []
+        for obj, world in poses:
+            if obj in replacements:
+                pieces = replacements[obj]
+                deleted.append(obj)
+            else:
+                curve.detach_follower(obj, guide, world)
+                pieces = [obj]
+            for piece in pieces:
+                collection_utils.move_object_into_collection(destination, piece)
+            finished.extend(pieces)
+        replacements[guide] = finished
+        curve_assembly.remove_frame(guide)
+        data.append(guide.data)
+        deleted.append(guide)
+
+    def mapped(objects):
+        return list(dict.fromkeys(part for obj in objects for part in replacements.get(obj, (obj,))))
+
+    results = mapped(targets)
+    selected = mapped(selected)
+    active = next(iter(mapped([active])), None) if active else None
+    bpy.data.batch_remove(deleted)
+    for block in set(data):
+        if block.users == 0:
+            bpy.data.curves.remove(block)
+    _restore_selection(context, set(selected), active)
+    curve_studio.restore_if_left(context.scene)
+    return results
+
+
+def finish_selected_repeats(context, objects, *, keep_targets=False):
+    """Finish just the repeats involved in the next operation, keeping its selection."""
+    objects = list(objects)
+    guides = list(dict.fromkeys(guide for obj in objects if (guide := repeat_guide(obj))))
+    return _bake(context, guides, objects, keep_targets) if guides else objects
+
+
+def remove_guides_for_delete(context, targets, global_delete):
+    """Keep followers at their evaluated poses; leave explicit deletion targets to Blender."""
+    guides = [obj for obj in targets if obj.type == 'CURVE' and repeat_guide(obj)
+              and (global_delete or len(obj.users_scene) == 1)]
+    if not guides:
+        return targets
+    from . import curve_assembly
+    frames = {curve_assembly.frame_for(guide) for guide in guides}
+    other = targets.difference(guides, frames)
+    _bake(context, guides, other, keep_targets=True)
+    return other
+
+
+def finish_repeat(context, guide):
+    if guide is None or repeat_guide(guide) != guide:
+        raise ValueError('Select an Axis Repeat or Edge Repeat.')
+    return _bake(context, [guide], [guide], False)
+
+
+def track_repeat(context, guide):
+    _edited_repeats.add(guide.session_uid)
+    _pending_repeats[guide.session_uid] = (context.scene.session_uid, guide.name)
+    if not bpy.app.timers.is_registered(_finish_left_repeats):
+        bpy.app.timers.register(_finish_left_repeats, first_interval=.15)
+
+
+def _finish_left_repeats():
+    from . import undo_guard
+    wm = bpy.context.window_manager
+    if wm.is_interface_locked or not undo_guard.history_ready():
+        return .2
+    for uid, (scene_uid, name) in tuple(_pending_repeats.items()):
+        guide = bpy.data.objects.get(name)
+        if guide is None or guide.session_uid != uid:
+            guide = next((obj for obj in bpy.data.objects if obj.session_uid == uid), None)
+        if guide is None or not repeat_guide(guide):
+            _pending_repeats.pop(uid, None)
+            continue
+        windows = [w for w in wm.windows if w.scene.session_uid == scene_uid]
+        if not windows:
+            continue
+        if any(w.scene.bbe_curve_helper and w.view_layer.objects.active is not None
+               and w.view_layer.objects.active.select_get(view_layer=w.view_layer)
+               and repeat_guide(w.view_layer.objects.active) == guide for w in windows):
+            continue
+        with bpy.context.temp_override(window=windows[0]):
+            # A real undoable operator gives Undo a chance to recover the editor.
+            result = bpy.ops.bbe.finish_repeat('EXEC_DEFAULT', True, guide_name=guide.name, select_copies=False)
+        if 'FINISHED' not in result:
+            _pending_repeats.pop(uid, None)
+    return .15 if _pending_repeats else None
+
+
+@bpy.app.handlers.persistent
+def _history_changed(*_):
+    if _edited_repeats and not bpy.app.timers.is_registered(_resume_after_history):
+        bpy.app.timers.register(_resume_after_history, first_interval=.1)
+
+
+def _resume_after_history():
+    from . import undo_guard
+    if not undo_guard.history_ready():
+        return .2
+    # Undo can restore the editable guide. Resume only if the user is back
+    # inside that editor, so Undo after a selection change stays meaningful.
+    for window in bpy.context.window_manager.windows:
+        with bpy.context.temp_override(window=window):
+            obj = window.view_layer.objects.active
+            if obj and obj.select_get(view_layer=window.view_layer) and window.scene.bbe_curve_helper:
+                guide = repeat_guide(obj)
+                if guide and guide.session_uid in _edited_repeats:
+                    track_repeat(bpy.context, guide)
+    return None
+
+
+@bpy.app.handlers.persistent
+def _forget_repeats(*_):
+    from . import repeat_removal
+    repeat_removal.clear()
+    _pending_repeats.clear()
+    _edited_repeats.clear()
+    for timer in (_finish_left_repeats, _resume_after_history):
+        if bpy.app.timers.is_registered(timer):
+            bpy.app.timers.unregister(timer)
+
+
+class BBE_OT_finish_repeat(bpy.types.Operator):
+    bl_idname = PREFIX + '.finish_repeat'
+    bl_label = 'Finish Repeat'
+    bl_description = 'Keep the copies in place as independent parts and remove the temporary repeat guide'
+    bl_options = {'UNDO'}
+    guide_name: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    select_copies: bpy.props.BoolProperty(default=True, options={'HIDDEN', 'SKIP_SAVE'})
+
+    def execute(self, context):
+        guide = (context.scene.objects.get(self.guide_name) if self.guide_name
+                 else repeat_guide(context.active_object))
+        try:
+            parts = finish_repeat(context, guide)
+        except (RuntimeError, ValueError) as exc:
+            self.report({'WARNING'}, str(exc))
+            return {'CANCELLED'}
+        if self.select_copies:
+            curve_studio.choose(context, parts)
+        return {'FINISHED'}
+
+
 class BBE_OT_duplicate_axis(bpy.types.Operator):
     bl_idname=PREFIX+'.duplicate_axis';bl_label='Duplicate Along Axis';bl_options={'REGISTER','UNDO'}
     bl_description='Repeat the selected parts along a world axis, then adjust copies, spacing and distance in the axis controls'
@@ -352,8 +590,21 @@ class BBE_OT_duplicate_edge_path(bpy.types.Operator):
 
 from .edge_trim import BBE_OT_trim_edge
 
-CLASSES=(BBE_OT_trim_edge,BBE_OT_duplicate_axis,BBE_OT_repeat_axis,BBE_OT_duplicate_edge_path)
+CLASSES=(BBE_OT_finish_repeat,BBE_OT_trim_edge,BBE_OT_duplicate_axis,BBE_OT_repeat_axis,BBE_OT_duplicate_edge_path)
 def register():
+    from . import repeat_removal
     for cls in CLASSES:bpy.utils.register_class(cls)
+    bpy.app.handlers.load_pre.append(_forget_repeats)
+    bpy.app.handlers.undo_pre.append(repeat_removal.clear)
+    bpy.app.handlers.redo_pre.append(repeat_removal.clear)
+    bpy.app.handlers.undo_post.append(_history_changed)
+    bpy.app.handlers.redo_post.append(_history_changed)
 def unregister():
+    from . import repeat_removal
+    _forget_repeats()
+    bpy.app.handlers.load_pre.remove(_forget_repeats)
+    bpy.app.handlers.undo_pre.remove(repeat_removal.clear)
+    bpy.app.handlers.redo_pre.remove(repeat_removal.clear)
+    bpy.app.handlers.undo_post.remove(_history_changed)
+    bpy.app.handlers.redo_post.remove(_history_changed)
     for cls in reversed(CLASSES):bpy.utils.unregister_class(cls)

@@ -309,10 +309,10 @@ class BBE_GT_curve_widget(bpy.types.Gizmo):
 
 class BBE_GT_curve_point(bpy.types.Gizmo):
     bl_idname = 'BBE_GT_curve_point'
-    __slots__ = ('chosen', 'handle', 'stem', 'scale', '_shader')
+    __slots__ = ('chosen', 'handle', 'bend', 'stem', 'scale', '_shader')
 
     def setup(self):
-        self.chosen = self.handle = False
+        self.chosen = self.handle = self.bend = False
         self.stem = None
         self.scale = 1
         self._shader = gpu.shader.from_builtin('UNIFORM_COLOR')
@@ -323,7 +323,16 @@ class BBE_GT_curve_point(bpy.types.Gizmo):
         hot = self.is_highlight or self.is_modal
         update_theme(context)
         with canvas(context):
-            if self.handle:
+            if self.bend:
+                disc(self._shader,x,y,8*s,INK)
+                disc(self._shader,x,y,6*s,TEXT if hot else CYAN)
+                disc(self._shader,x,y,3*s,HEADER)
+                label=i18n.interface('Bend start')
+                blf.size(0,11*s)
+                width=blf.dimensions(0,label)[0]
+                rounded(self._shader,x+10*s,y-9*s,width+12*s,19*s,5*s,HEADER)
+                text(label,x+16*s,y-4*s,11*s,TEXT)
+            elif self.handle:
                 if self.stem is not None:line(self._shader, self.stem, (x, y), s, (*CYAN[:3],.65))
                 disc(self._shader, x, y, 5*s, INK)
                 disc(self._shader, x, y, (4 if hot else 3)*s, TEXT if hot else CYAN)
@@ -338,6 +347,11 @@ class BBE_GT_curve_point(bpy.types.Gizmo):
 
     def test_select(self, context, location):
         # Generous hit area without a large on-screen target.
+        if self.bend:
+            x,y=self.matrix_basis.translation[:2]
+            blf.size(0,11*self.scale)
+            label_width=blf.dimensions(0,i18n.interface('Bend start'))[0]
+            if x<=location[0]<=x+22*self.scale+label_width and abs(location[1]-y)<=10*self.scale:return 0
         return 0 if (Vector(location)-Vector(self.matrix_basis.translation[:2])).length <= 9*self.scale else -1
 
 

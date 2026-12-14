@@ -52,10 +52,10 @@ labels=[]
 manager.SESSION['link_issues']={};manager.SESSION['slot_issues']={}
 ui=SimpleNamespace(_area=bpy.context.area)
 for width in (1660,1100):
-    ctx=SimpleNamespace(area=ui._area,region=SimpleNamespace(type='WINDOW',width=width,height=910))
+    ctx=SimpleNamespace(area=ui._area,region=SimpleNamespace(type='WINDOW',width=width,height=910),preferences=bpy.context.preferences)
     with patch.object(manager.bpy,'context',ctx),patch.object(manager,'rect'), \
          patch.object(manager,'text',side_effect=lambda x,y,value,*a,**k:labels.append(value)), \
-         patch.object(manager,'icon'),patch.object(manager,'icon_overlay'),patch.object(manager,'flush_frame'), \
+         patch.object(manager,'icon_overlay'),patch.object(manager,'flush_frame'), \
          patch.object(manager.gpu.state,'blend_set'):
         manager.draw_overlay(ui)
         actions={box[4][0]:box for box in ui._buttons}
@@ -70,7 +70,7 @@ for width in (1660,1100):
         manager.draw_overlay(ui)
         assert not {'copy_technology','paste_technology'} & {b[4][0] for b in ui._buttons}
         manager.SESSION['container']='Inventory_TechOnly'
-assert 'Copy All' in labels and 'Paste All Technology' in labels
+assert 'Copy all technology' in labels and 'Paste all technology' in labels
 manager.SESSION=None
 report('ship_technology_copy',dict(exact_layout=True,cancel_unchanged=True,stale_target_rejected=True,
        no_save_writes=True,toolbar_clickable=True,widths=[1660,1100],failures_expected=failures))

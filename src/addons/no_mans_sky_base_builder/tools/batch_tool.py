@@ -12,6 +12,96 @@ from ..utils.mirror_utils import ShowMessageBox
 nice_name_dictionary = dictionary.get_nice_names_diictionary()
 BUILDER = builder.get_builder()
 
+def _swap_follower(obj, target, guide, private_mesh, meshes):
+    """Keep the station, parent frame, Follow Path, offsets and collection order."""
+    from .. import decals
+    from ..utils import curve_pivot, mirror_pivot
+
+    # Only replace asset properties. In particular, don't inherit any rig or
+    # shape membership from a part picked as the batch replacement target.
+    keys = (
+        'ObjectID', 'SnapID', 'UserData', 'Timestamp', 'Message', mirror_pivot.OBJECT_TAG,
+        Group.PROP_GROUP_ID, Group.PROP_CHILD_CACHE, Group.PROP_DISPLAY_PIVOT_CACHE,
+        Group.PROP_ORIGIN_MATRIX, Group.PROP_ORIGIN_OFFSET, Group.PROP_PART_COUNT, Group.PROP_IS_MIRROR,
+        *materials_v2.SLOT_PROPS, materials_v2.PROP_READONLY_COLOUR, materials_v2.PROP_READONLY_MATERIAL,
+        materials_v2.PROP_FINISH_ROUGHNESS, materials_v2.PROP_FINISH_METALLIC,
+        materials_v2.PROP_FINISH_POLISH, materials_v2.PROP_FINISH_TINT, materials_v2.PROP_FINISH_TINT_MIX,
+    )
+    old = obj.data
+    artwork = decals.is_decal(target)
+    mesh = decals.source_mesh(target) if artwork else target.data
+    obj.data = mesh.copy() if private_mesh else mesh
+    for key in keys:
+        if key in target:
+            obj[key] = target[key]
+        else:
+            obj.pop(key, None)
+    obj.name = obj.get('ObjectID') or target.name
+    obj.color = target.color
+    for dst, src in zip(obj.material_slots, target.material_slots):
+        dst.link = src.link
+        if src.link == 'OBJECT':
+            dst.material = src.material
+    obj.pop(decals.SOURCE, None)
+    if guide.get(curve_pivot.GUIDE_CENTERED) and curve_pivot.eligible(guide):
+        # Derive a new display pivot from the replacement mesh. The previous
+        # asset's correction must never leak into its native save transform.
+        curve_pivot.center_follower(obj, meshes, private_mesh=private_mesh)
+    if artwork:
+        obj[decals.SOURCE] = obj.data
+        decals.request_refresh()
+    if old.users == 0 and curve_pivot.CURVE_OFFSET in old:
+        bpy.data.meshes.remove(old)
+    obj.update_tag()
+
+
+def _replace_linked(target, selection, private_mesh):
+    """Replace selected stations in place, even when the guide is selected too."""
+    from ..curve_bind import BOUND
+
+    rows = {}
+    handled = set()
+    for obj in selection:
+        if not obj or obj == target:
+            continue
+        guide = curve.get_curve_or_linked_curve(obj)
+        if guide == obj:
+            followers = [p for p in curve.get_all_curve_children(guide) or ()
+                         if curve.follows_guide(p, guide)]
+            if followers:
+                rows.setdefault(guide, {}).update(dict.fromkeys(followers))
+                handled.add(guide)
+        elif obj.type == 'MESH' and ('ObjectID' in obj or 'GroupID' in obj):
+            if guide is None:
+                guide = next((c.target for c in obj.constraints if c.type == 'FOLLOW_PATH'
+                              and c.target and c.target.get(BOUND)), None)
+            if guide and curve.follows_guide(obj, guide):
+                rows.setdefault(guide, {})[obj] = None
+                handled.add(obj)
+    if not rows:
+        return handled
+
+    if target.type != 'MESH' or any(p.type != 'MESH' for row in rows.values() for p in row):
+        ShowMessageBox(message="Choose a mesh part or group to replace curve children.",
+                       title="Batch Replace Objects")
+        return None
+
+    meshes = {}
+    children = curve.get_curve_children_map()
+    for guide, selected in rows.items():
+        # Name the copies in path order, including partial selections.
+        row = children.get(guide.name, ())
+        ordered = dict.fromkeys(p for p in row if p in selected)
+        ordered.update(selected)  # Bound parts need not be in the array collection.
+        for obj in ordered:
+            if obj != target:
+                _swap_follower(obj, target, guide, private_mesh, meshes)
+        # Changing a subset must not replace the rest of the row's seed.
+        if row and all(p in selected for p in row):
+            curve.remember_asset(guide, row[0])
+    return handled
+
+
 class BatchTool(bpy.types.PropertyGroup):
 
     nms_batch_replace_type: bpy.props.EnumProperty(translation_context="BBEExtendedInterface", 
@@ -117,10 +207,10 @@ class BatchTool(bpy.types.PropertyGroup):
         new_obj = builder_v2.add_part(object_id, builder_object=BUILDER)
         target_object = new_obj.object
 
-        replaced_objects = self.batch_replace(target_object, objects_to_replace)
-        bpy.data.objects.remove(target_object, do_unlink=True)
-
-        return replaced_objects
+        try:
+            return self.batch_replace(target_object, objects_to_replace)
+        finally:
+            bpy.data.objects.remove(target_object, do_unlink=True)
 
 
     def batch_replace(self, target_object, objects_to_replace):
@@ -135,7 +225,14 @@ class BatchTool(bpy.types.PropertyGroup):
         # merge carries the marker across from the parts' mesh.
         needs_own_mesh = not materials_v2.is_high_res(target_object)
 
+        objects_to_replace = list(objects_to_replace)
+        linked = _replace_linked(target_object, objects_to_replace, needs_own_mesh)
+        if linked is None:
+            return []
         for source_object in objects_to_replace:
+            if source_object in linked:
+                replaced_objects_list.append(source_object)
+                continue
             if source_object == target_object:
                 continue
 

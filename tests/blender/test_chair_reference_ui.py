@@ -49,6 +49,7 @@ def test():
     bpy.context.view_layer.objects.active = chair
     area = next(area for area in bpy.context.screen.areas if area.type == 'VIEW_3D')
     space = area.spaces.active
+    space.shading.type = 'SOLID'
     space.show_region_ui = False
     space.show_gizmo = space.show_gizmo_context = True
     space.region_3d.view_rotation = Vector((0, -1, .1)).to_track_quat('Z', 'Y')
@@ -69,6 +70,7 @@ def test():
     yield from click('Gek')
     model = chair_reference.reference(bpy.context.scene, chair)
     assert model and model['bbe_chair_race'] == 'GEK_DEFAULT'
+    assert space.shading.type == 'SOLID'
     assert set(state['centres']) == {'Hide reference'}
     yield from click('Hide reference', shift=True)
     yield from click('Armoured Anomaly')
@@ -81,24 +83,27 @@ def test():
     assert not model.hide_get() and model['bbe_chair_race'] == 'ASTRO_ARMOURED'
     if module('hd_library').characters_root():
         bpy.context.scene.bbe_detailed_proxies = True
-        space.shading.type = 'SOLID'
+        chair.scale = (.07,) * 3
+        bpy.context.view_layer.update()
+        area.tag_redraw()
+        yield .75  # Wait for the picker to move with the shrunken chair.
+        assert space.shading.type == 'SOLID'
         yield from click('Hide reference', shift=True)
         yield from click('Gek')
-        assert model['bbe_chair_detailed'] and space.shading.type == 'MATERIAL'
-        space.region_3d.view_location = (chair.location.x, 0, .65)
+        assert model['bbe_chair_detailed'] and space.shading.type == 'SOLID'
+        assert model.visible_get() and len(model.data.polygons) > 0
+        assert max(abs(x - 1) for x in model.matrix_world.to_scale()) < 1.e-5
+        space.region_3d.view_location = model.matrix_world @ (sum((Vector(c) for c in model.bound_box), Vector()) / 8)
         space.region_3d.view_rotation = Vector((2, -4, 1)).to_track_quat('Z', 'Y')
         space.region_3d.view_distance = 3.5
-        yield 2
-        for _ in range(30):
-            if not bpy.app.is_job_running('SHADER_COMPILATION'):
-                break
-            yield 1
-        yield 2
-        bpy.ops.screen.screenshot(filepath=str(QA / 'chair-reference-picker-hd.png'))
-        print('CHAIR_PICKER_HD_MATERIAL_PASS', flush=True)
+        yield 1
+        assert space.shading.type == 'SOLID'
+        bpy.ops.screen.screenshot(filepath=str(QA / 'chair-reference-picker-hd-solid.png'))
+        print('CHAIR_PICKER_HD_SOLID_PASS', flush=True)
     yield from click('Hide reference', shift=True)
     yield from click('Remove')
     assert chair_reference.reference(bpy.context.scene, chair) is None
+    assert space.shading.type == 'SOLID'
     assert set(state['centres']) == {'Choose character'}
 
 

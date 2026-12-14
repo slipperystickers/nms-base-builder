@@ -61,6 +61,21 @@ class BonusTests(unittest.TestCase):
         self.assertTrue(any('inactive' in n for n in detail['notes']))
         self.assertTrue(any('Incomplete' in n for n in detail['notes']))
 
+    def test_equipment_reference(self):
+        reference = stats.reference(stats.EQUIPMENT_ARCHIVE)
+        for entry in catalog.EQUIPMENT_TECHNOLOGY:
+            identifier = entry['id']
+            self.assertIn(identifier, reference)
+            suffix = '#99999' if entry['procedural'] else ''
+            result = stats.details(item('^' + identifier + suffix))
+            self.assertFalse(any('unavailable' in n or 'could not' in n for n in result['notes']), identifier)
+        self.assertIn(('Projectile Damage', '180'), stats.details(item('^BOLT'))['rows'])
+        self.assertIn(('Jetpack Tank', '2.75'), stats.details(item('^JET1'))['rows'])
+        for identifier in ('UP_JET4', 'UP_BOLT4'):
+            rows = [stats.details(item('^' + identifier + suffix))['rows'] for suffix in ('#00000', '#00001')]
+            self.assertTrue(all(rows))
+            self.assertNotEqual(*rows)
+
     def test_all_supported_catalog_entries_and_boundaries(self):
         reference=stats.reference()
         for entry in catalog.CATALOGUE:
