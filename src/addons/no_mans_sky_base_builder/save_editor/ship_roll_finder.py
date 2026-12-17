@@ -1,7 +1,9 @@
 """Virtualized, best-first technology seed browser over the offline reference."""
 import copy
 import math
+from operator import itemgetter
 import struct
+from zipfile import BadZipFile
 from . import ship_inventory as catalog, ship_technology_stats as stats
 
 REDUCTIONS = {
@@ -9,6 +11,40 @@ REDUCTIONS = {
     'Ship_Launcher_TakeOffCost': 'Launch fuel reduction',
     'Ship_Weapons_Guns_CoolTime': 'Cooldown reduction',
     'Ship_Weapons_Guns_Dispersion': 'Dispersion reduction',
+    'Suit_Jetpack_Drain': 'Jetpack savings',
+    'Suit_DamageReduce_Cold': 'Cold reduction',
+    'Suit_DamageReduce_Heat': 'Heat reduction',
+    'Suit_DamageReduce_Toxic': 'Toxic reduction',
+    'Suit_DamageReduce_Radiation': 'Radiation reduction',
+    'Weapon_Laser_Mining_Speed': 'Mining time reduction',
+    'Weapon_Laser_ReloadTime': 'Cooldown reduction',
+    'Weapon_Laser_ChargeTime': 'Charge time saved',
+    'Weapon_Projectile_ReloadTime': 'Reload time saved',
+    'Weapon_Projectile_BurstCooldown': 'Cooldown saved',
+    'Weapon_ChargedProjectile_ChargeTime': 'Charge time saved',
+}
+# Six-bonus upgrades have just 150 points per column at normal scale.
+SHORT_LABELS = {
+    'Suit_Jetpack_Tank': 'Jetpack tank',
+    'Suit_Jetpack_Ignition': 'Jetpack ignition',
+    'Suit_Armour_Shield_Strength': 'Shield strength',
+    'Suit_Armour_Health': 'Health',
+    'Suit_Stamina_Recovery': 'Stamina regen',
+    'Suit_Jetpack_Refill': 'Jetpack refill',
+    'Suit_Stamina_Strength': 'Stamina',
+    'Suit_Protection_HeatDrain': 'Heat resistance',
+    'Suit_Protection_ColdDrain': 'Cold resistance',
+    'Suit_Protection_RadDrain': 'Radiation resistance',
+    'Suit_Protection_ToxDrain': 'Toxic resistance',
+    'Weapon_Projectile_Damage': 'Damage',
+    'Weapon_Projectile_Rate': 'Fire rate',
+    'Weapon_Projectile_ClipSize': 'Clip size',
+    'Weapon_Projectile_BurstCap': 'Burst size',
+    'Weapon_Projectile_MaximumCharge': 'Max charge',
+    'Weapon_ChargedProjectile_ExtraSpeed': 'Extra speed',
+    'Weapon_Scan_Discovery_Creature': 'Fauna rewards',
+    'Weapon_Scan_Discovery_Flora': 'Flora rewards',
+    'Weapon_Scan_Discovery_Mineral': 'Mineral rewards',
 }
 PREFERRED = ['Ship_Boost', 'Ship_BoostManeuverability',
              'Ship_PulseDrive_MiniJumpFuelSpending', 'Ship_Launcher_TakeOffCost',
@@ -20,7 +56,15 @@ PREFERRED = ['Ship_Boost', 'Ship_BoostManeuverability',
 def supported(item):
     if not item or item.get('Type', {}).get('InventoryType') != 'Technology':
         return False
-    return bool(stats.reference().get(catalog.base_id(item.get('Id', '')), {}).get('procedural'))
+    base = catalog.base_id(item.get('Id', ''))
+    entry = catalog.BY_ID.get(base, {})
+    if not entry.get('procedural'):
+        return False
+    try:
+        return bool(stats.reference(stats.archive_for(entry)).get(base, {}).get('procedural'))
+    except (OSError, ValueError, KeyError, BadZipFile):
+        # Manual entry must still be available without an offline reference.
+        return False
 
 
 def bonus_number(column, raw):
@@ -52,14 +96,20 @@ class RollSearch:
         self.original = copy.deepcopy(item)
         self.target = target
         self.base = catalog.base_id(item['Id'])
-        entry = stats.reference()[self.base]
+        archive = stats.archive_for(catalog.info(item))
+        entry = stats.reference(archive)[self.base]
         self.columns = list(entry['stats'])
-        self.rows = list(struct.iter_unpack('<' + 'f' * len(self.columns),
-                                         stats.seed_table(entry.get('table', self.base))))
+        raw = stats.seed_table(entry.get('table', self.base), archive)
+        if not self.columns or len(raw) != 100000 * 4 * len(self.columns):
+            raise ValueError('The offline roll table is incomplete.')
+        self.rows = list(struct.iter_unpack('<' + 'f' * len(self.columns), raw))
         # Sort visible precision first: equal displayed bonuses are resolved by
         # the other stats, not invisible float noise. Missing stats sort last.
-        self.keys = [tuple(-math.inf if (v := bonus_number(c, raw)) is None else round(v, 2)
-                           for c, raw in zip(self.columns, row)) for row in self.rows]
+        # Flat additive values (including Jetpack Tank) display three decimals.
+        digits = [3 if c.get('function') == 'Add' and not c.get('base')
+                  and c['id'] != 'Ship_Hyperdrive_JumpsPerCell' else 2 for c in self.columns]
+        self.keys = [tuple(-math.inf if (v := bonus_number(c, raw)) is None else round(v, precision)
+                           for c, raw, precision in zip(self.columns, row, digits)) for row in self.rows]
         names = [c['id'] for c in self.columns]
         self.priority = sorted(range(len(names)), key=lambda i:
                                (PREFERRED.index(names[i]) if names[i] in PREFERRED else len(PREFERRED), i))
@@ -73,10 +123,9 @@ class RollSearch:
     def resort(self, column=None):
         if column is not None:
             self.priority = [column] + [i for i in self.priority if i != column]
-        priority = self.priority
+        priority = itemgetter(*self.priority)
         # Python's stable sort leaves exact displayed ties in ascending seed order.
-        self.order = sorted(range(len(self.rows)), key=lambda seed:
-                            tuple(self.keys[seed][i] for i in priority), reverse=True)
+        self.order = sorted(range(len(self.rows)), key=lambda seed: priority(self.keys[seed]), reverse=True)
         self.offset = 0
 
     def scroll(self, amount, visible):
@@ -93,7 +142,8 @@ class RollSearch:
 
 
 def target(session):
-    return (session['context'], session['index'], session['container'], tuple(session['selected']))
+    return (session.get('kind', 'SHIPS'), session['context'], session['index'],
+            session.get('tab', session.get('container')), tuple(session['selected']))
 
 
 def open_search(manager):
@@ -105,8 +155,7 @@ def open_search(manager):
     s['busy'] = False
 
 
-def draw(manager, ui, w, h):
-    search = manager.state()['roll_search']
+def draw(manager, ui, w, h, search):
     palette = manager.surface
     rect = manager.rect
     def text(x, y, value, size, colour=None, width=10000):
@@ -121,7 +170,9 @@ def draw(manager, ui, w, h):
     text(24,h-65,title+'  |  '+search.base,15,width=w-410)
     button(w-365,h-66,200,'Enter Roll / Charge...',('manual',None))
     button(w-155,h-66,130,'Back / Cancel',('cancel',None))
-    label = lambda i: REDUCTIONS.get(search.columns[i]['id'], stats.label(search.columns[i]['id']))
+    def label(i):
+        name = search.columns[i]['id']
+        return REDUCTIONS.get(name) or SHORT_LABELS.get(name) or stats.label(name)
     text(24,h-95,'Priority: '+' > '.join(label(i) for i in search.priority),12,width=w-48)
     text(24,h-118,f'{len(search.order):,} seeds • Best first • Click a column to make it priority 1',12,width=w-48)
     text(24,h-140,'Equal shown values use the next priority. — means that bonus is absent.',11,width=w-48)
@@ -159,13 +210,19 @@ def draw(manager, ui, w, h):
         text(first+i*col_w+8,165,value_text(c,search.rows[old][i]) if old is not None else '—',12,width=col_w-14)
         text(first+i*col_w+8,137,value_text(c,search.rows[search.selected][i]),12,palette.TEXT,width=col_w-14)
     text(24,104,'Module bonuses before supercharge and adjacency. Percentages rounded to 2 decimals.',11,width=w-48)
-    text(24,82,'Selecting and sorting do not change your ship. Apply changes only this module’s seed in the draft.',11,width=w-48)
+    text(24,82,'Apply updates only this module’s seed in the draft. Save Changes writes the draft to your save.',11,width=w-48)
     text(24,27,search.error,12,(1,.67,.35,1),width=w-260)
     button(w-234,18,210,'Apply Selected Roll',('apply',None),True)
 
+    # Both panels draw in local units but receive events in region pixels.
+    origin, scale = manager.FRAME['origin'], manager.FRAME['scale']
+    ui._roll_buttons = manager.panel_hitboxes(ui._roll_buttons, origin, scale)
+    ui._roll_bar = manager.panel_hitboxes([(*ui._roll_bar, None)], origin, scale)[0][:4]
 
-def modal(manager, ui, event):
-    s=manager.state();search=s['roll_search']
+
+def modal(ui, event, s, current_inventory, store_inventory, manual):
+    from .ship_management import at
+    search = s['roll_search']
     visible=getattr(ui,'_roll_visible',10)
     mx,my=event.mouse_x-ui._region.x,event.mouse_y-ui._region.y
     inside=lambda b:b[0]<=mx<=b[0]+b[2] and b[1]<=my<=b[1]+b[3]
@@ -192,15 +249,19 @@ def modal(manager, ui, event):
                 if op=='cancel':cancel()
                 elif op=='manual':
                     cancel()
-                    manager.bpy.ops.bbe.ship_item('INVOKE_DEFAULT',action='EDIT',manual=True)
+                    manual()
                 elif op=='select':search.selected=arg
                 elif op=='sort':search.resort(arg)
                 elif op=='apply':
-                    inv=manager.current_inventory();item=manager.at(inv,s['selected'])
+                    inv=current_inventory();item=at(inv,s['selected'])
                     replacement=search.replacement(item,target(s))
                     if replacement!=item:
-                        item.clear();item.update(replacement);manager.store_inventory(inv)
+                        item.clear();item.update(replacement);store_inventory(inv)
                     cancel();s['error']=f'Applied roll {search.selected:05d} to the draft. Save Changes writes it to the save.'
-            except Exception as exc:search.error=str(exc)
+            except Exception as exc:
+                if 'roll_search' in s:
+                    search.error = str(exc)
+                else:
+                    s.update(busy=False, error=str(exc))
     ui._area.tag_redraw()
     return {'RUNNING_MODAL'}

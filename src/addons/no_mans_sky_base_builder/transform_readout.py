@@ -1,10 +1,29 @@
 """Move the native tool-header measurement below BBE's viewport controls."""
+from time import perf_counter
 import bpy
 import gpu
 from bpy.app.handlers import persistent
 from gpu_extras.presets import draw_texture_2d
 
 _readouts = {}
+_slow_reads = 0
+
+
+def _record_read(seconds):
+    # Relocating the header can synchronize the CPU with pending GPU work.
+    # Allow a cold first frame. Repeated stalls leave Blender's header intact.
+    global _slow_reads
+    _slow_reads = min(3, _slow_reads + 1) if seconds > .025 else max(0, _slow_reads - 1)
+    return _slow_reads >= 3
+
+
+def _native_header(context):
+    if _slow_reads >= 3:
+        return True
+    addon = context.preferences.addons.get(__package__)
+    return addon is not None and getattr(addon.preferences, 'bbe_native_transform_readout', False)
+
+
 _transform_ops = {'TRANSFORM_OT_rotate', 'TRANSFORM_OT_translate', 'TRANSFORM_OT_resize',
                   'TRANSFORM_OT_transform', 'TRANSFORM_OT_trackball'}
 
@@ -93,6 +112,8 @@ def restore_before_save(*_):
 
 @persistent
 def clear(*_):
+    global _slow_reads
+    _slow_reads = 0
     if bpy.app.timers.is_registered(update_overlays):
         bpy.app.timers.unregister(update_overlays)
     restore_overlays()
@@ -114,7 +135,7 @@ def header(context, key, relocate):
     area_key = key[:2]
     cached = _readouts.get(area_key)
     moved = False
-    if not relocate or not transform_running(context.window):
+    if not relocate or not transform_running(context.window) or _native_header(context):
         if _readouts.pop(area_key, None) is None:
             return False
     else:
@@ -126,7 +147,12 @@ def header(context, key, relocate):
             return
         # Read only the short header row, while a transform owns it. Reuse the
         # exact snapped/typed text, signs, units and language from Blender.
+        started = perf_counter()
         buffer = gpu.state.active_framebuffer_get().read_color(vx, vy, width, height, 4, 0, 'UBYTE')
+        if _record_read(perf_counter() - started):
+            _readouts.clear()
+            context.area.tag_redraw()
+            return False
         buffer.dimensions = width * height * 4
         pixels = np.frombuffer(buffer, dtype=np.uint8).reshape(height, width, 4)
         columns = np.flatnonzero(np.any(pixels != pixels[:, :1], axis=(0, 2)))

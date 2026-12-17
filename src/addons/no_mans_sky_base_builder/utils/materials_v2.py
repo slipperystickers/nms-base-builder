@@ -409,7 +409,8 @@ def apply_palette(bpy_object, palette, finish=None, finish_name=None):
     # Workbench can show one colour per object. Preserve the intrinsic colour
     # of unpainted trophies and organic salvage until a palette is selected.
     native_tint = bpy_object.data.get("bbe_native_solid_tint") if bpy_object.data else None
-    bpy_object.color = native_tint if native_tint is not None and palette.get("id") == "LEGACY1" else primary
+    from ..viewport_opacity import paint_color
+    paint_color(bpy_object, native_tint if native_tint is not None and palette.get("id") == "LEGACY1" else primary)
 
 
 def apply(bpy_object, user_data_value, tag=True):

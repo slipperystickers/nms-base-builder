@@ -12,7 +12,7 @@ from .. import menu_surface as surface, string_field
 from . import equipment_data as data, equipment_files, equipment_manager
 from . import weapon_rack
 from . import manager_names
-from . import ship_inventory_art
+from . import ship_inventory_art, ship_roll_finder
 from . import ship_core as core, ship_inventory as catalogue, ship_management as paint
 from .save_editor_utils import ShowMessageBox
 
@@ -217,10 +217,22 @@ class BBE_OT_equipment_add_item(bpy.types.Operator):
             finish_dialog()
 
 
+def searchable(s, item):
+    return (s['tab'] == TECH and not s.get('rack_view') and item is not None
+            and ship_roll_finder.supported(item)
+            and catalogue.equipment_technology_allowed(catalogue.info(item), s['kind']))
+
+
+def manual_roll():
+    SESSION['busy'] = True
+    bpy.ops.bbe.equipment_review('INVOKE_DEFAULT', action='EDIT', manual=True)
+
+
 class BBE_OT_equipment_review(bpy.types.Operator):
     bl_idname = 'bbe.equipment_review'
     bl_label = 'Equipment/Ship Manager'
     action: bpy.props.EnumProperty(items=[(a, a.title(), '') for a in ('EDIT','REMOVE')])
+    manual: bpy.props.BoolProperty(default=False, options={'HIDDEN','SKIP_SAVE'})
     quantity: bpy.props.IntProperty(name='Quantity / charge', min=-1, max=2147483647)
     roll: bpy.props.StringProperty(name='Procedural roll', maxlen=5)
 
@@ -233,6 +245,18 @@ class BBE_OT_equipment_review(bpy.types.Operator):
             finish_dialog()
             return {'CANCELLED'}
         if self.action == 'EDIT':
+            if not self.manual and searchable(SESSION, item):
+                try:
+                    search = ship_roll_finder.RollSearch(item, ship_roll_finder.target(SESSION))
+                except (ValueError, OSError, KeyError, ship_roll_finder.BadZipFile):
+                    self.report({'WARNING'}, 'Roll data unavailable. Enter a roll manually.')
+                else:
+                    SESSION.update(roll_search=search, special_from=None, error='')
+                    ACTIVE_UI._roll_buttons = []
+                    ACTIVE_UI._roll_bar = (0, 0, 0, 0)
+                    ACTIVE_UI._drag = None
+                    finish_dialog()
+                    return {'FINISHED'}
             self.quantity = item['Amount']
             self.roll = item['Id'].partition('#')[2]
         titles = {'EDIT':'Edit inventory item', 'REMOVE':'Remove inventory item?'}
@@ -521,7 +545,8 @@ def draw_panel(ui, s):
         if len(s['special'])>4:
             paint.text(220,103,f"{len(s['special'])} supercharged slots. More than four may cause instability.",
                        12,(1,.71,.42,1),590)
-    tools = [('Add item','add',cell in s['valid'] and not item), ('Edit item','edit',bool(item)),
+    edit_label = 'Edit / Roll' if searchable(s, item) else 'Edit item'
+    tools = [('Add item','add',cell in s['valid'] and not item), (edit_label,'edit',bool(item)),
              ('Remove','remove',bool(item)), ('Unlock slots','unlock',True)]
     if s['kind']=='EXOSUIT':
         tools.append(('Move hyperslot','special',cell in s['special']))
@@ -581,6 +606,10 @@ def draw(ui):
     gpu.state.blend_set('ALPHA')
     try:
         paint.FRAME = layer(s,scale,origin)
+        if s.get('roll_search') is not None:
+            ship_roll_finder.draw(paint, ui, WIDTH, HEIGHT, s['roll_search'])
+            paint.flush_frame()
+            return
         draw_panel(ui,s)
         grid = paint.FRAME
         held = None
@@ -785,7 +814,8 @@ def handle_event(self, context, event):
         return {'FINISHED'}
     if s['busy'] or context.window != self._window or not self._bounds:
         return {'PASS_THROUGH'}
-    if not s['edit'] and not s.get('name_edit') and event.type not in ('LEFTMOUSE','MOUSEMOVE','RIGHTMOUSE','ESC',
+    search = s.get('roll_search')
+    if not search and not s['edit'] and not s.get('name_edit') and event.type not in ('LEFTMOUSE','MOUSEMOVE','RIGHTMOUSE','ESC',
             'WHEELUPMOUSE','WHEELDOWNMOUSE','WINDOW_DEACTIVATE'):
         return {'PASS_THROUGH'}
     mx,my = event.mouse_x-self._region.x,event.mouse_y-self._region.y
@@ -795,6 +825,17 @@ def handle_event(self, context, event):
     y = (my-self._bounds[1])/self._scale
     inside = paint.inside_box(mx,my,self._bounds)
     try:
+        if search and not self._panel_drag:
+            if not inside and 'MOUSE' in event.type and not search.dragging:
+                return {'PASS_THROUGH'}
+            if (event.type == 'LEFTMOUSE' and event.value == 'PRESS' and y >= HEIGHT-39
+                    and not any(paint.inside_box(mx, my, b) for b in self._roll_buttons)):
+                self._panel_drag = mx-self._bounds[0], my-self._bounds[1]
+                return {'RUNNING_MODAL'}
+            # Read the live draft again so a changed target cannot overwrite a newer edit.
+            return ship_roll_finder.modal(
+                self, event, s, lambda: data.current_inventory(*inventory_args()),
+                stage_inventory, manual_roll)
         if manager_names.handle(s,rename_tool,context,event,mx,my):
             redraw()
             return {'RUNNING_MODAL'}

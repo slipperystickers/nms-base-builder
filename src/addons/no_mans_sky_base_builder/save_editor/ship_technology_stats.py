@@ -89,6 +89,11 @@ def format_value(stat, value, core=False):
     return f'{value:+.3f}'.rstrip('0').rstrip('.')
 
 
+def archive_for(entry):
+    """Use the same offline table for tooltips and the ranked picker."""
+    return EQUIPMENT_ARCHIVE if entry.get('category') in ('Suit', 'Weapon') else ARCHIVE
+
+
 def details(item):
     """Return title, rows and notes; never mutate the supplied inventory item."""
     from . import ship_inventory as catalog
@@ -101,7 +106,7 @@ def details(item):
         return result
     try:
         base = catalog.base_id(identifier)
-        archive = EQUIPMENT_ARCHIVE if entry.get("category") in ("Suit", "Weapon") else ARCHIVE
+        archive = archive_for(entry)
         data = reference(archive).get(base)
         if data is None:
             result['notes'].append('Bonus data is unavailable for this technology.')

@@ -5,7 +5,7 @@ on the original objects. Source meshes are retained for quality changes/undo.
 """
 import bpy
 import numpy as np
-from . import solid_decal_art
+from . import solid_decal_art, preview_changes
 import time
 from mathutils import Matrix, Vector
 from bpy.app.handlers import persistent
@@ -52,9 +52,12 @@ def projection_disabled():
     return bool(addon and addon.preferences.decal_projection_disabled)
 
 
+def _decal_id(pid):
+    return pid.lstrip('^').startswith(('BUILDDECAL', 'DECAL_', 'EXPD_DECAL', 'SPEC_DECAL'))
+
+
 def is_decal(obj):
-    pid = obj.get('ObjectID', '').lstrip('^')
-    return obj.type == 'MESH' and pid.startswith(('BUILDDECAL', 'DECAL_', 'EXPD_DECAL', 'SPEC_DECAL'))
+    return obj.type == 'MESH' and _decal_id(obj.get('ObjectID', ''))
 
 
 def is_scribe_trial(obj):
@@ -713,6 +716,11 @@ def changed(scene, depsgraph):
     # Do not even unwrap update.id until the shared history guard is ready.
     # after_undo already invalidates every projection cache for reconciliation.
     if _busy or _undoing or not undo_guard.history_ready():
+        return
+    # When the last reconciliation found no decals, moving an ordinary
+    # receiver cannot change a projection. Keep additions and edits live.
+    if (_signature is not None and not _signature[3] and _signature[0] == scene.as_pointer()
+            and preview_changes.placement_only(depsgraph, _decal_id)):
         return
     relevant = False
     for update in depsgraph.updates:

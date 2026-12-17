@@ -513,10 +513,134 @@ def quad_frames(mesh, footprint):
     return np.array(frames)
 
 
+def _surface_samples(mesh, pitch):
+    points = positions(mesh)
+    normals = np.empty((len(points), 3), dtype=np.float32)
+    mesh.vertices.foreach_get('normal', normals.ravel())
+    # A long straight segment can have vertices only at its ends. Include
+    # intermediate surface samples without subdividing the editable mesh.
+    edges = np.empty((len(mesh.edges), 2), dtype=np.int32)
+    mesh.edges.foreach_get('vertices', edges.ravel())
+    lengths = np.linalg.norm(points[edges[:,0]] - points[edges[:,1]], axis=1)
+    cuts = np.floor(lengths / (.65*pitch)).astype(np.int64)
+    ends = np.cumsum(cuts)
+    if ends[-1]:
+        # Do not allocate one point per cut on a pathological high-aspect
+        # mesh. Sample uniformly from the conceptual list of all cuts.
+        steps = np.linspace(0, ends[-1]-1, min(ends[-1], MAX_VERTS), dtype=np.int64)
+        ids = np.searchsorted(ends, steps, side='right')
+        t = ((steps - ends[ids] + cuts[ids] + 1) / (cuts[ids]+1))[:,None]
+        a, b = edges[ids].T
+        samples = points[a]*(1-t) + points[b]*t
+        directions = normals[a]*(1-t) + normals[b]*t
+        directions /= np.maximum(np.linalg.norm(directions, axis=1)[:,None], 1.e-8)
+    if len(points) > MAX_VERTS:
+        # Blender's own dynamic topology can exceed the studio mesh limit.
+        ids = np.linspace(0, len(points)-1, MAX_VERTS, dtype=np.int64)
+        points, normals = points[ids], normals[ids]
+    if ends[-1]:
+        points = np.vstack((points, samples))
+        normals = np.vstack((normals, directions))
+    return points, normals
+
+
+def _repair_thin_regions(mesh, frames, footprint, pitch, limit):
+    """Check the authored shell in the reverse direction as well.
+
+    A remesher can drop entire limbs. Measure distance to the finite faces
+    so large fitted panels still count even far from their centres.
+    """
+    points, normals = _surface_samples(mesh, pitch)
+    half_u = frames[:, :3, 0] * (.5 * footprint[0])
+    half_v = frames[:, :3, 1] * (.5 * footprint[1])
+    corners = np.stack([frames[:, :3, 3] + u * half_u + v * half_v
+                        for u, v in ((-1,-1), (1,-1), (1,1), (-1,1))], axis=1)
+    tiles = BVHTree.FromPolygons(corners.reshape(-1,3), np.arange(4*len(frames)).reshape(-1,4))
+    tolerance = .27*pitch
+    gaps = []
+    for i, (p, n) in enumerate(zip(points, normals)):
+        _, normal, _, distance = tiles.find_nearest(p)
+        if distance < tolerance:
+            # A nearby tile on the opposite side of a thin leg doesn't
+            # cover this side. Look for one facing towards the sample.
+            if normal.dot(n) > .25 or any(hit[1].dot(n) > .25
+                                          for hit in tiles.find_nearest_range(p, tolerance)):
+                continue
+        if n @ n > .9:
+            # Keep the distances ordered even near a joint. A flat minimum
+            # score makes ties depend on vertex order between mirrored legs.
+            gaps.append((i, distance + tolerance))
+    if not gaps:
+        return frames
+    ids, score = zip(*gaps)
+    ids = np.asarray(ids)
+    points = points[ids]
+    normals = normals[ids].astype(float)
+    normals /= np.linalg.norm(normals, axis=1)[:,None]
+    score = np.asarray(score)
+    extra = []
+    width = 1.1*pitch
+    scale = width / max(footprint[:2])
+    while len(extra) < limit:
+        # The most distant uncovered sample goes first, so the budget is
+        # distributed across all islands even on a low-detail preview.
+        i = np.argmax(score)
+        if score[i] <= 0:
+            break
+        p, n = points[i], normals[i]
+        delta = points - p
+        distance = np.linalg.norm(delta, axis=1)
+        # Align the long edge to the direction with the least change in
+        # surface normal, e.g. along a narrow tube rather than across it.
+        local = normals[distance < 1.25*pitch]
+        _, axes = np.linalg.eigh(local.T @ local)
+        u = axes[:,0] - (n @ axes[:,0])*n
+        u = u/np.linalg.norm(u) if np.linalg.norm(u) > .1 else np.array(Vector(n).orthogonal().normalized())
+        v = np.cross(n, u)
+        frame = np.eye(4)
+        frame[:3,:3] = np.column_stack((u,v,n)) * scale
+        frame[:3,3] = p
+        extra.append(frame)
+        # Count coverage only where a short outward normal intersects
+        # this finite panel. Never credit the opposite side of a leg.
+        facing = normals @ n
+        height = (delta @ n) / np.maximum(facing, .1)
+        projected = delta - normals*height[:,None]
+        near = ((abs(projected @ u) <= .5*scale*footprint[0]) &
+                (abs(projected @ v) <= .5*scale*footprint[1]) &
+                (abs(height) <= .45*width) & (facing > .3))
+        score[near] = 0
+        score = np.minimum(score, distance+.35*width*(1-facing))
+    return np.concatenate((frames, extra))
+
+
 def calculate_frames(context, root, mesh, count, footprint):
     """Plan a fitted layout without changing the authored mesh or native pieces."""
     if count > shape_layout.MAX_PARTS:
         raise ValueError('This fill exceeds the 4,096-part limit. Increase Piece scale to use fewer parts.')
+    frames = _layout_frames(context, root, mesh, count, footprint)
+    if len(frames) > shape_layout.MAX_PARTS:
+        # QuadriFlow's count is approximate. Rebalance the full layout near
+        # the hard limit instead of truncating the newly recovered extremities.
+        revised = max(32, int(.90 * count * shape_layout.MAX_PARTS / len(frames)))
+        frames = _layout_frames(context, root, mesh, revised, footprint)
+    if len(frames) > shape_layout.MAX_PARTS:
+        raise ValueError('Tile layout exceeds 4,096 pieces. Increase Piece scale or lower Target pieces.')
+    return frames
+
+
+def _euler(mesh):
+    return len(mesh.vertices) - len(mesh.edges) + len(mesh.polygons)
+
+
+def _quad_layout(mesh, count):
+    result = bpy.ops.object.quadriflow_remesh(use_mesh_symmetry=False, use_preserve_sharp=False,
+        use_preserve_boundary=True, preserve_attributes=False, smooth_normals=True,
+        mode='FACES', target_faces=count, seed=0)
+    return 'FINISHED' in result and len(mesh.polygons) >= 4
+
+
+def _layout_frames(context, root, mesh, count, footprint):
     work=bpy.data.objects.new('Tile layout calculation',mesh.copy())
     root.users_collection[0].objects.link(work)
     old_active=context.view_layer.objects.active
@@ -530,18 +654,31 @@ def calculate_frames(context, root, mesh, count, footprint):
             # Keep open rims intact (voxel remeshing would close them).
             bm=bmesh.new();bm.from_mesh(work.data)
             closed=all(e.is_manifold for e in bm.edges);bm.free()
+            ready = False
             if closed:
-                area=sum(p.area for p in work.data.polygons)
-                work.data.remesh_voxel_size=max((area/count)**.5/4, .005)
-                work.data.use_remesh_preserve_volume=False
-                bpy.ops.object.voxel_remesh()
-            result=bpy.ops.object.quadriflow_remesh(use_mesh_symmetry=False,use_preserve_sharp=False,
-                use_preserve_boundary=True,preserve_attributes=False,smooth_normals=True,
-                mode='FACES',target_faces=count,seed=0)
-        if 'FINISHED' not in result or len(work.data.polygons)<4:
+                area = sum(p.area for p in work.data.polygons)
+                if not area or not count:
+                    raise ValueError('The sculpture needs a nonempty surface and a positive piece count.')
+                work.data.remesh_voxel_size = max((area/count)**.5/4, .005)
+                work.data.use_remesh_preserve_volume = False
+                # A thin ankle can disappear in the voxel grid, disconnecting
+                # the foot. Reject changes in topology before fitting the quads.
+                try:
+                    result = bpy.ops.object.voxel_remesh()
+                    if 'FINISHED' in result and _euler(work.data) == _euler(mesh):
+                        ready = _quad_layout(work.data, count)
+                except RuntimeError:
+                    # QuadriFlow can also reject inconsistent voxel normals.
+                    pass
+                if not ready:
+                    discarded = work.data
+                    work.data = mesh.copy()
+                    if not discarded.users:
+                        bpy.data.meshes.remove(discarded)
+            if not ready:
+                ready = _quad_layout(work.data, count)
+        if not ready:
             raise ValueError('The surface could not be tiled. Smooth folded or intersecting areas and try again.')
-        if len(work.data.polygons)>shape_layout.MAX_PARTS:
-            raise ValueError('Tile layout exceeds 4,096 pieces. Increase Piece scale or lower Target pieces.')
         frames=quad_frames(work.data,footprint)
         # Some remesher boundary configurations can bridge an open rim. Such
         # cells are not on the authored surface and must never become parts.
@@ -554,6 +691,13 @@ def calculate_frames(context, root, mesh, count, footprint):
                 keep.append(frame)
         frames=np.array(keep)
         if not len(frames):raise ValueError('No tiles fit this surface. Smooth the shape and try again.')
+        if closed:
+            # Use spare capacity when the remesher undershoots the target.
+            # Bound the repair pass on pathological inputs and skip open rims.
+            # Explicit piece deletions are still filtered later.
+            spare = min(count - len(frames), round(count * .35))
+            budget = max(8, round(count * .15), spare)
+            frames = _repair_thin_regions(mesh, frames, footprint, (area/count)**.5, budget)
         return frames
     finally:
         erase([work])

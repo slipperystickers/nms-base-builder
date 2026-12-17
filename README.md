@@ -2,12 +2,22 @@
 
 [Base Builder Extended (BBE)](https://furiousfurby.com/bbe/) is a Blender add-on for building bases and customizing Corvettes in No Man’s Sky (NMS). FuriousFurby and community contributors extend DjMonkey’s original Base Builder with editable curves, Shape Studio, an expanded asset browser and save tools.
 
-**BBE 18.3.8** runs on Windows x64. This release was tested in Blender
+**BBE 18.3.9** runs on Windows x64. This release was tested in Blender
 5.1.2, 5.2.0 LTS, 5.2.4 LTS, and 5.3.0.
 
-[Download the latest release](https://github.com/slipperystickers/nms-base-builder/releases/latest) · [BBE tutorials](https://furiousfurby.com/bbe-tutorials/) · [18.3.8 screenshots and guide](docs/releases/18.3.8/guide.md)
+[Download the latest release](https://github.com/slipperystickers/nms-base-builder/releases/latest) · [BBE tutorials](https://furiousfurby.com/bbe-tutorials/) · [18.3.9 screenshots and guide](docs/releases/18.3.9/guide.md)
 
-## What’s new in 18.3.8
+## What’s new in 18.3.9
+
+- Walk around your ship in Material Preview, switch views and take off with the jetpack.
+- Build connected catwalks and preview freighter room openings.
+- Adjust viewport opacity for individual parts, blanks and reference images.
+- Return a populated shell to its editable blank and compare ranked equipment rolls.
+- Reselect curve guides and keep mirrored rows in place when detaching and reconnecting.
+
+[![Exploring Vespera on foot in Blender](docs/releases/18.3.9/images/walk.png)](docs/releases/18.3.9/guide.md)
+
+## Previous release 18.3.8
 
 - Pull or sculpt a surface of existing parts with **Surface Grid**. Choose automatic refinement or a fixed part count.
 - Arrange **blank shapes**, merge them and sculpt the shell before choosing a building part.

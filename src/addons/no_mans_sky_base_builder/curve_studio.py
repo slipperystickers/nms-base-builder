@@ -225,6 +225,8 @@ def activate_parent(obj):
     obj['parent_selected']=True
 
 def select_parent(context,obj):
+    from .workspace_controls import reveal_curve_type
+    reveal_curve_type(context)
     activate_parent(obj)
     choose(context,[obj])
     context.scene.nms_properties.set_active_obect(obj)
@@ -446,7 +448,7 @@ class BBE_OT_studio_action(bpy.types.Operator):
     action:bpy.props.StringProperty()
     @classmethod
     def description(cls,context,props):
-        return {'CHILDREN':'Edit all objects on this curve; click one object afterward to adjust it alone',
+        return {'CHILDREN':'Show and edit this row even if its collection is hidden. Click one part afterward to adjust it alone',
           'NATIVE':'Keep your Blender tool and gizmos instead of switching to simplified Move, Rotate or Scale controls',
           'PARENT':'Return to shaping the curve', 'ALL':'Select all objects on this curve',
           'CENTER_ON_PATH':'Place the visible centers of existing copies on their path stations and rotate around those centers',
@@ -542,7 +544,8 @@ class BBE_OT_studio_action(bpy.types.Operator):
                 finally:bpy.data.objects.remove(probe,do_unlink=True)
             refresh(obj)
         elif a=='DETACH':
-            select_parent(context,obj)
+            # The operator accepts a follower directly. A hidden guide cannot
+            # become the active selection, so keep the user's current copy.
             return bpy.ops.object.nms_curve_break_apart()
         if a in {'EACH','TOGETHER','PIVOT'}:
             context.scene[_TRANSFORM_SESSION]['studio_pivot'] = context.scene.tool_settings.transform_pivot_point

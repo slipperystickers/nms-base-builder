@@ -2437,11 +2437,14 @@ def udpates_handler(scene, depsgraph):
             if orig_obj.type == 'CURVE' and curve_links.guide_id(orig_obj):
                 updated_curve_names.add(orig_obj.name)
             elif parent_curve_name := curve_links.parent_name(orig_obj):
+                parent_curve = scene.objects.get(parent_curve_name)
+                # Cached parts can have an obsolete tag with no corresponding path.
+                if parent_curve is None or not curve.follows_guide(orig_obj, parent_curve):
+                    continue
                 follower_changed = True
-                parent_curve = scene.objects.get(parent_curve_name,None)
                 curve_follow.observe(orig_obj,parent_curve)
                 repeat_removal.remember(scene, parent_curve, orig_obj, update.id.matrix_world)
-                if parent_curve is not None and not parent_curve.get(curve.Curve.PROP_PARENT_SELECTED,True):
+                if not parent_curve.get(curve.Curve.PROP_PARENT_SELECTED,True):
                     #store base scale of object
                     orig_obj[curve.Curve.PROP_BASE_SCALE] = curve.calculate_base_scale(parent_curve, orig_obj)
 
@@ -2539,6 +2542,7 @@ def udpates_handler(scene, depsgraph):
         orphans = [
             obj for obj in curve.get_follower_objects()
             if curve_links.parent_name(obj) in dead_curve_names
+            and any(c.type == 'FOLLOW_PATH' and c.target is None for c in obj.constraints)
         ]
         orphans.extend(obj for obj in scene.objects if obj.get(curve_assembly.FRAME) and obj.parent is None)
         if orphans:
@@ -2727,6 +2731,8 @@ def register_core():
     snap_markers.register()
     from . import habitat_preview
     habitat_preview.register()
+    from . import freighter_preview
+    freighter_preview.register()
     from . import decal_controls
     decal_controls.register()
     from . import pilot_reference
@@ -2859,6 +2865,8 @@ def unregister():
     snap_markers.unregister()
     from . import habitat_preview
     habitat_preview.unregister()
+    from . import freighter_preview
+    freighter_preview.unregister()
     from . import release_updates
     release_updates.unregister()
     from . import hd_library_ui, stages, decals, hab_windows

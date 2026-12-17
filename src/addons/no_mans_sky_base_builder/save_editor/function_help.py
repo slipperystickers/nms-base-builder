@@ -16,6 +16,7 @@ TOPICS = {
         ('Draw on Surface', 'Use a short stroke as a highlighter to indicate direction. The tool creates a clean surface-following path. It does not trace every wobble of your stroke.'),
         ('Rotate and create', 'For a face or drawn path, drag the ring or diamond with the hand cursor. Type degrees while holding it, or use Rotate 90 degrees. Ctrl+Z undoes, Ctrl+Y redoes. Create Curves or Enter makes editable curves; Esc cancels. You can reopen the tool to create another curve.'),
         ('Edit and place parts', 'Select a curve or its linked object to reveal controls below. Diamonds move points; round tips shape bends. Smooth, Open / Close, Insert Point and Remove Point edit the curve. Use Duplicate Along Curve to arrange selected parts on it.'),
+        ('Find missing copies', 'Show curves and select the guide. Edit Children brings its row back if the linked collection is hidden or disabled. Detach Parts keeps the whole row in its current layout, even when you start from a single copy.'),
         ('Adjust one copy', 'Use Edit Children, select just one copy and move it. It follows the nearest position along the guide and keeps its offset when you reshape the curve.'),
         ('Hide or reconnect a guide', 'Use Hide curves beside Hide connectors to leave the parts visible. If you delete a guide or ungroup its copies, select a surviving loose part and choose Reconnect Curve. This requires a saved guide record.'),
     )),
@@ -93,6 +94,8 @@ TOPICS.update({
     )),
     'BUILDER': ('Builder tools', (
         ('Snap parts', 'Turn Auto-Snap on to snap compatible parts as you place them. For manual snapping, select the two parts and choose a connection. Use the Target and Source arrows to cycle their attachment points.'),
+        ('Freighter catwalks', 'Place a catwalk, then snap another to any side. The first piece starts straight. Add branches to form corners, T-junctions and four-way crossings. Move or delete a branch to reshape the junction. Active Object Properties shows the current fit.'),
+        ('Freighter rooms and stairs', 'Connect rooms at their side markers to open shared walls. Place a bulkhead door for an outside entrance. For stairs, use the same marker again to switch between going up and going down.'),
         ('Edit a selection', 'Use Duplicate or Delete on the selected parts. Group lets you move several parts together. Ungroup makes them individually editable again.'),
         ('Mirror across an origin', 'Select the parts to mirror in Builder. Choose the axis and pivot, including Object Origin when needed. Enable Auto Duplicate to keep the originals.'),
         ('Change build order', 'Open Swap Cockpit/Object order to exchange the export order of two instances. The dialog has its own guide to choosing the pair.'),

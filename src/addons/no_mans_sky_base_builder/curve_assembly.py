@@ -1,10 +1,136 @@
 """Native transform hierarchy and whole-row translation for editable paths."""
+import uuid
 import bpy
 from mathutils import Matrix
+from . import curve_links
+from .utils import collection_utils
 
 FRAME = 'bbe_curve_transform_frame'
 # Only selected, complete rows need a previous pose. Keep values, never RNA references.
 _previous = {}
+
+
+def ensure_path(guide):
+    """Without Path Animation Blender keeps a 'valid' Follow Path at the origin."""
+    if not guide.data.use_path and not guide.data.library:
+        guide.data.use_path = True
+
+
+def _named(collection, name):
+    return collection.name == name or collection.get('_nms_collection_name') == name
+
+
+def linked_collections():
+    # Blender names are global. An import in another scene, or a new visible
+    # collection alongside a hidden one, can use a numbered name.
+    return [c for c in bpy.context.scene.collection.children_recursive
+            if _named(c, collection_utils.LINKED_CURVE_OBJ_COL)]
+
+
+def _available(name):
+    pending = list(bpy.context.view_layer.layer_collection.children)
+    while pending:
+        layer = pending.pop()
+        collection = layer.collection
+        if not layer.visible_get() or collection.hide_select or collection.library:
+            continue
+        if _named(collection, name):
+            yield collection
+        pending.extend(layer.children)
+
+
+def destination(*, linked):
+    """Route a new row into an editable collection in the active view layer."""
+    name = (collection_utils.LINKED_CURVE_OBJ_COL if linked
+            else collection_utils.UNLINKED_CURVE_OBJ_COL)
+    collection = next(_available(name), None)
+    if collection is None:
+        collection = bpy.data.collections.new(name)
+        collection['_nms_collection_name'] = name
+        bpy.context.scene.collection.children.link(collection)
+    return collection
+
+
+def extension_collection(parts):
+    """Grow an organized row alongside its last copy when that owner is editable."""
+    if parts:
+        owners = parts[-1].users_collection
+        if len(owners) == 1 and owners[0] in _available(owners[0].name):
+            return owners[0]
+    return destination(linked=True)
+
+
+def route_followers(parts, *, linked):
+    """Switch BBE's collection links only. Keep the builder's own organization."""
+    previous = (collection_utils.UNLINKED_CURVE_OBJ_COL if linked
+                else collection_utils.LINKED_CURVE_OBJ_COL)
+    managed = {c for c in bpy.context.scene.collection.children_recursive
+               if not c.library and _named(c, previous)}
+    dest = None
+    for obj in parts:
+        sources = managed.intersection(obj.users_collection)
+        if not sources:
+            continue
+        if dest is None:
+            dest = destination(linked=linked)
+        if obj.name not in dest.objects:
+            dest.objects.link(obj)
+        for source in sources:
+            source.objects.unlink(obj)
+
+
+def blocked_sources():
+    return set(linked_collections()).difference(_available(collection_utils.LINKED_CURVE_OBJ_COL))
+
+
+def prepare_edit(guide, parts=None):
+    """Reopen only this row, without unhiding unrelated collections or rows."""
+    ensure_path(guide)
+    blocked = blocked_sources()
+    if not blocked:
+        return
+    if parts is None:
+        parts = [obj for collection in blocked for obj in collection.objects
+                 if curve_links.parent_name(obj) == guide.name
+                 and any(c.type == 'FOLLOW_PATH' and c.target == guide for c in obj.constraints)]
+    dest = None
+    moved = {}
+    for obj in parts:
+        for source in blocked:
+            if obj.library or source.library or obj.name not in source.objects:
+                continue
+            if dest is None:
+                dest = destination(linked=True)
+            if obj.name not in dest.objects:
+                dest.objects.link(obj)
+            source.objects.unlink(obj)
+            moved[obj.name] = obj.session_uid
+    return moved
+
+
+def evaluated_poses(guide, parts):
+    """Evaluate even disabled copies before removing their native constraints."""
+    if guide:
+        ensure_path(guide)
+    layer = bpy.context.view_layer
+    root = bpy.context.scene.collection.objects
+    disabled, temporary = [], []
+    try:
+        for obj in parts:
+            if obj.hide_viewport:
+                obj.hide_viewport = False
+                disabled.append(obj)
+            # A manually moved copy may also live outside a managed collection.
+            if not obj.visible_get(view_layer=layer) and obj.name not in root:
+                root.link(obj)
+                temporary.append(obj)
+        layer.update()
+        return [obj.matrix_world.copy() for obj in parts]
+    finally:
+        for obj in temporary:
+            root.unlink(obj)
+        for obj in disabled:
+            obj.hide_viewport = True
 
 
 def frame_for(guide):
@@ -14,6 +140,7 @@ def frame_for(guide):
 def attach(guide, followers):
     if not followers:
         return
+    ensure_path(guide)
     frame = frame_for(guide)
     if frame is None:
         frame = bpy.data.objects.new("Curve transform frame", None)
@@ -54,15 +181,30 @@ def remove_frame(guide):
 
 def restore():
     """Upgrade saved arrays without changing deliberate follower offsets."""
+    from .utils import curve
     _previous.clear()
     rows = {}
+    seen = set()
     for obj in bpy.data.objects:
         if obj.library or not (obj.get('bbe_curve_parent') or obj.get('curve_parent')):
             continue
         path = next((c for c in obj.constraints if c.type == 'FOLLOW_PATH' and c.target), None)
         if path and not path.target.library:
+            if curve_links.guide_id(path.target) and curve_links.parent_name(obj) != path.target.name:
+                curve_links.link_follower(obj, path.target)
+                # Mirrored copies may carry the old row's size baseline too.
+                # Rebase from the saved transform before the first refresh.
+                if (curve_links.GUIDE in path.target and curve.Curve.PROP_START_ALIGNMENT in path.target
+                        and curve.Curve.PROP_RADIUS_MULTIPLIER in path.target):
+                    curve.calculate_base_scale(path.target, obj)
             rows.setdefault(path.target, []).append(obj)
     for guide, objects in rows.items():
+        identifier = guide.get(curve_links.GUIDE)
+        if identifier:
+            # Future Shift-D detection must identify exactly one original.
+            if identifier in seen:
+                guide[curve_links.GUIDE] = str(uuid.uuid4())
+            seen.add(guide[curve_links.GUIDE])
         attach(guide, objects)
 
 

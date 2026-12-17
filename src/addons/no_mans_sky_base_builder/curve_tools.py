@@ -68,6 +68,8 @@ def viewport_session_matches(window, guide_id):
 
 
 def open_viewport_controls(context, guide):
+    from .workspace_controls import reveal_curve_type
+    reveal_curve_type(context)
     key = context.window.as_pointer()
     _hidden_sessions.pop(key, None)
     _viewport_sessions[key] = _session_key(context.window, guide.session_uid)
@@ -1187,7 +1189,7 @@ def draw_controls(layout,context):
             layout.prop(props,'active_curve_number_of_objects',text='Number of Objects')
             layout.prop(props,'active_curve_radius_multiplier',text='Object Size')
             row=layout.row(align=True)
-            row.operator('object.nms_curve_break_apart',text='Unlink Curve',**icons.ui_icon('UNLINKED'))
+            row.operator('object.nms_curve_break_apart',text='Detach Curve Parts',**icons.ui_icon('UNLINKED'))
             row.operator('object.nms_select_children_of_curve',text='Select Children',**icons.ui_icon('MOD_OUTLINE'))
         else:layout.operator('bbe.curve_action',text='Select Parent Curve',**icons.ui_icon('MOD_DASH')).action='SELECT'
         layout.operator('object.nms_duplicate',text='Duplicate',**icons.ui_icon('DUPLICATE'))
@@ -1365,7 +1367,9 @@ class BBE_GGT_curve_controls(bpy.types.GizmoGroup):
                     action('Center on path','CENTER_ON_PATH',160,80,138,height=26)
                 else:
                     action('Select Copies' if edge_repeat else 'Select All Children','ALL',14,80,284,height=26)
-                action('Edit Edge Path' if edge_repeat else 'Edit Parent','PARENT',14,32,138 if edge_repeat else 284,style='NAV',height=36)
+                action('Edit Edge Path' if edge_repeat else 'Edit Parent','PARENT',14,32,138,style='NAV',height=36)
+                if not edge_repeat:
+                    action('Detach Parts','DETACH',160,32,138,height=36)
                 if edge_repeat:
                     self.button(index,'Finish Repeat','bbe.finish_repeat',x+160*scale,y+32*scale,138*scale,
                                 {'guide_name':obj.name},style='PRIMARY',height=36)
@@ -1413,7 +1417,7 @@ class BBE_GGT_curve_controls(bpy.types.GizmoGroup):
                                     {'guide_name':obj.name},style='PRIMARY')
                         index+=1
                     else:
-                        action('Unlink objects','DETACH',160,66)
+                        action('Detach Parts','DETACH',160,66)
                 else:lines.append((16*scale,74*scale,'Select parts + this curve to create copies.',curve_widgets.MUTED))
                 self.button(index,'Curve Connections','bbe.curve_connections',x+14*scale,y+32*scale,w-28*scale,height=28)
                 self.draw_points(context,obj,(x,y,w,h))

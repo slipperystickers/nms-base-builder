@@ -6,7 +6,7 @@ import mathutils
 import numpy as np
 import math
 from pathlib import Path
-from . import builder, preset, hd_library, simple_library
+from . import builder, preset, hd_library, simple_library, freighter_preview
 from .part import Part
 from .utils import blend_utils, material, materials_v2, collection_utils, mirror_pivot, curve_pivot
 from .utils import variant_map
@@ -90,6 +90,7 @@ REPAIRED_VISUAL_PARTS = {'BASE_TOYCORE'}
 HOLIDAY_PARTS = set(json.loads((Path(FILE_PATH) / 'resources/holiday_assets.json').read_text())['assets'])
 MESH_REVISIONS.update(dict.fromkeys(HOLIDAY_PARTS, 'game-26924890'))
 MESH_REVISIONS['BASE_TOYCORE'] = 'toycore-native-spherical-effects-20261105'
+MESH_REVISIONS.update(dict.fromkeys(freighter_preview.PARTS, freighter_preview.REVISION))
 BYTEBEAT_PARTS = {'BYTEBEAT', 'BYTEBEATSWITCH', 'HOLO_DISCO_0', 'U_BYTEBEATLINE'}
 
 # Set once per session by get_asset_index().
@@ -248,6 +249,9 @@ def _deserialise_from_data(data, progress):
         # include import collection to outliner and update view layer
         collection_utils.set_collection_visibility(import_collection.name, visible=True)
         bpy.context.view_layer.update()
+
+    if any(pid in freighter_preview.PARTS for pid in unique_meshes):
+        freighter_preview.refresh(bpy.context.scene)
 
     if ordinary:
         # restore_params already assigned SnapID. Preserve build_rigs' last
@@ -906,6 +910,7 @@ def _read_high_res_mesh(object_id, asset_index, source_key, revision, force):
         return None, False
     mesh.name = MESH_PREFIX + object_id
     mesh[MESH_TAG] = object_id
+    freighter_preview.prepare(mesh, object_id)
     if source_key is not None:
         mesh[MESH_SOURCE_TAG] = source_key
     if revision is not None:
@@ -1108,8 +1113,14 @@ def load_proxy_mesh(object_id):
 
     # Bundled repairs also cover legacy FBX files that exist but are empty.
     mesh = simple_library.load_mesh(object_id)
+    if object_id == 'FREIGHTER_CORE' and mesh is None:
+        # The old FBX is a sealed placeholder. Both HD IDs share the A junction.
+        corridor = load_proxy_mesh('FRE_CORR_A')
+        if corridor is not None:
+            mesh = corridor.copy()
     if mesh is not None:
         mesh.name = mesh_name
+        freighter_preview.prepare(mesh, object_id)
         mirror_pivot.normalize_mesh(mesh, object_id)
         mesh[PROXY_MESH_TAG] = object_id
         if proxy_revision(object_id) is not None:
@@ -1137,6 +1148,7 @@ def load_proxy_mesh(object_id):
         return None
 
     mesh.name = mesh_name
+    freighter_preview.prepare(mesh, object_id)
     mirror_pivot.normalize_mesh(mesh, object_id)
     mesh[PROXY_MESH_TAG] = object_id
     if object_id in MESH_REVISIONS:
@@ -1266,7 +1278,8 @@ def apply_proxy_mesh(bpy_object, object_id, user_data, cache=None, *, preserve_p
         materials_v2.clear(bpy_object)
         for name, value in carried.items():
             bpy_object[name] = value
-        bpy_object.color = colour
+        from .viewport_opacity import paint_color
+        paint_color(bpy_object, colour)
         if mesh.get('bbe_textured_simple'):
             materials_v2.apply(bpy_object, key[1], tag=False)
         return True
@@ -1300,6 +1313,7 @@ def apply_proxy_mesh(bpy_object, object_id, user_data, cache=None, *, preserve_p
             curve_pivot.assign_mesh(bpy_object, mesh, cache)
 
     if cache is not None:
+        from .viewport_opacity import original_color
         cache[key] = (
             mesh,
             {
@@ -1307,7 +1321,7 @@ def apply_proxy_mesh(bpy_object, object_id, user_data, cache=None, *, preserve_p
                 for name in PROXY_CARRIED_PROPS
                 if name in bpy_object
             },
-            tuple(bpy_object.color),
+            original_color(bpy_object),
         )
 
     return True

@@ -206,7 +206,8 @@ def set_material(item, material):
     # that way - their materials are shared, so only the object can carry a per
     # part viewport colour - and the two libraries have to agree or half the
     # scene would go white. See materials_v2.use_object_colour_in_viewport.
-    item.color = material.diffuse_color
+    from ..viewport_opacity import paint_color
+    paint_color(item, material.diffuse_color)
 
     return material
 
@@ -408,6 +409,10 @@ def optimise_materials():
             # turned an 89 MB save into 945 MB, and 1225 MB of RAM into 2157 MB
             # on the next open, worsening with every save/open cycle.
             if materials_v2.is_high_res(obj):
+                continue
+            # Connected freighter pieces of one color can have different
+            # corners or wall openings. Their preview cache owns sharing.
+            if obj.type == 'MESH' and 'bbe_freighter_ready' in obj.data:
                 continue
 
             user_data = obj.get("UserData")

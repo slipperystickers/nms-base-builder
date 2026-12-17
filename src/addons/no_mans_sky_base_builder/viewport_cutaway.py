@@ -9,7 +9,7 @@ from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, FloatVectorProperty, PointerProperty
 from mathutils import Vector
 
-from . import curve_widgets as paint, i18n, cutaway_materials
+from . import curve_widgets as paint, i18n, cutaway_materials, viewport_opacity, preview_changes
 
 FULL = (0., 1.) * 3
 AXES = 'XYZ'
@@ -24,6 +24,7 @@ _rendering = False
 _needs_recovery = False
 _shaded_scenes = set()
 _shaded_views = set()
+_opacity_scenes = set()
 
 
 def visibility_changed(state, context):
@@ -257,11 +258,18 @@ def synchronize():
     if _needs_recovery:
         _needs_recovery = False
         cutaway_materials.recover()
+    viewport_opacity.index_targets()
+    opacity_scenes = set()
     shaded = set()
+    walking_scenes = set()
     current_views = set()
     for window, area, region, view in active_views():
         space = area.spaces.active
         state = window.scene.bbe_cutaway
+        targets = viewport_opacity.surfaces(window.scene)
+        viewport_opacity.sync_solid(space, bool(targets))
+        if targets and space.shading.type in {'MATERIAL', 'RENDERED'}:
+            opacity_scenes.add(window.scene)
         if state.shown and state.fitted and not state.hull_fitted:
             # Older .blend files stored padded object-box bounds. Preserve their handles.
             with bpy.context.temp_override(window=window, area=area, region=region):
@@ -270,7 +278,11 @@ def synchronize():
             # Blender owns these four linked side-view planes in synchronized quad view.
             restore(view, dict(window=window, area=area, region=region))
             continue
-        cuts = scene_limits(window.scene)
+        from . import walk_around
+        inspecting = walk_around.walking(view)
+        if inspecting and space.shading.type in {'MATERIAL', 'RENDERED'}:
+            walking_scenes.add(window.scene)
+        cuts = None if inspecting else scene_limits(window.scene)
         if state.shown and space.shading.type in {'MATERIAL', 'RENDERED'}:
             current_views.add(view.as_pointer())
             if cuts or (state.fitted and window.scene in _shaded_scenes):
@@ -285,24 +297,33 @@ def synchronize():
         area.tag_redraw()
     _shaded_views.clear()
     _shaded_views.update(current_views)
-    if shaded:
-        if shaded != _shaded_scenes:
+    if shaded or opacity_scenes:
+        if shaded != _shaded_scenes or opacity_scenes != _opacity_scenes:
             cutaway_materials.dirty()
         for scene in _shaded_scenes - shaded:
             cutaway_materials.set_bounds(scene, None)
-        cutaway_materials.prepare(shaded)
+        targets = (obj for scene in opacity_scenes - shaded for obj in viewport_opacity.surfaces(scene))
+        cutaway_materials.prepare(shaded, targets)
         for scene in shaded:
-            cutaway_materials.set_bounds(scene, scene_limits(scene))
-    elif _shaded_scenes:
+            # Material clipping is scene-wide. Suspend it during a shaded
+            # walk, then restore the existing slider positions on exit.
+            cutaway_materials.set_bounds(scene, None if scene in walking_scenes else scene_limits(scene))
+    elif _shaded_scenes or _opacity_scenes:
         cutaway_materials.clear()
+    _opacity_scenes.clear()
+    _opacity_scenes.update(opacity_scenes)
     _shaded_scenes.clear()
     _shaded_scenes.update(shaded)
 
 
 @persistent
 def scene_updated(scene, graph):
-    if not _suspended and scene in _shaded_scenes and any(
-            graph.id_type_updated(kind) for kind in ('OBJECT', 'MESH', 'MATERIAL', 'COLLECTION')):
+    if _suspended:
+        return
+    if viewport_opacity.scene_changed(graph) or (
+            (scene in _shaded_scenes or scene in _opacity_scenes) and any(
+                graph.id_type_updated(kind) for kind in ('OBJECT', 'MESH', 'MATERIAL', 'COLLECTION'))
+            and not preview_changes.placement_only(graph)):
         cutaway_materials.dirty()
         queue_sync()
 
@@ -330,6 +351,8 @@ def suspend(*_):
                                 restore(view)
     _shaded_scenes.clear()
     _shaded_views.clear()
+    _opacity_scenes.clear()
+    viewport_opacity.suspend()
     cutaway_materials.clear()
     _saved_views.clear()
     _hover.clear()
@@ -439,7 +462,10 @@ def hit_test(layout, values, x, y, scale):
 
 
 def draw():
+    from . import walk_around
     context = bpy.context
+    if walk_around.active_in(context):
+        return
     if _suspended or not context.region_data or not context.scene:
         return
     state = context.scene.bbe_cutaway
@@ -447,8 +473,11 @@ def draw():
         return
     view_id = context.region_data.as_pointer()
     record = _saved_views.get(view_id)
-    shaded = state.shown and context.space_data.shading.type in {'MATERIAL', 'RENDERED'}
-    if ((view_id in _shaded_views) != shaded or
+    material = context.space_data.shading.type in {'MATERIAL', 'RENDERED'}
+    shaded = state.shown and material
+    if (viewport_opacity.needs_sync(context.space_data, context.scene) or
+            (material and viewport_opacity.surfaces(context.scene) and context.scene not in _opacity_scenes) or
+            (view_id in _shaded_views) != shaded or
             state.shown and not shaded and (record is None or record[2] != (context.scene.session_uid, limits(context.scene))) or
             not state.shown and record):
         queue_sync()

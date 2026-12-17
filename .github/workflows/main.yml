@@ -46,6 +46,9 @@ jobs:
         run: |
           blender --version
 
+      - name: Check Walk and curve dependencies
+        run: python3 tools/check_walk_bundle.py
+
       - name: Validate Extension
         run: |
           blender --command extension validate "${ADDON_DIR}"
@@ -53,6 +56,9 @@ jobs:
       - name: Build Extension
         run: |
           blender --command extension build --source-dir "${ADDON_DIR}"
+
+      - name: Verify bundled Walk and curve files
+        run: python3 tools/check_walk_bundle.py ./*.zip
 
       - name: List Generated ZIP Files
         run: |

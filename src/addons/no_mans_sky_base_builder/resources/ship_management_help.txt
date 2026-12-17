@@ -32,8 +32,9 @@ does not modify the draft or the game save. Reference provenance is documented
 in ship_technology_stats_sources.txt alongside the offline stat archive.
 
 Find upgrade rolls
-Select an installed procedural upgrade and click Edit / Roll, or right-click
-and choose Edit / Roll. Enter Roll / Charge inside this screen opens manual
+In Ship Management, Exosuit or Multi-Tool, select a supported installed upgrade
+in Technology and click Edit / Roll. Ships also offer Edit / Roll on right-click.
+Enter Roll / Charge inside this screen opens manual
 seed and charge entry. Other items retain their normal quantity/charge editor. The list opens best-first with every five-digit
 seed in the offline reference for that exact upgrade type and class.
 Click a stat header to promote it to priority 1; the previous priorities become

@@ -1,3 +1,13 @@
+# Base Builder Extended 18.3.9
+
+- **Curves.** Newly placed circles and other guides can be selected again in viewports that had curves filtered out. Linked parts stay with their guides in custom collections, including mirrored rows. Detach and reconnect preserve placement.
+- **Smoother editing.** Moving unrelated parts skips unnecessary cockpit, window, decal and cutaway checks. If copying movement measurements repeatedly stalls the GPU, BBE leaves them in Blender's header. You can also choose **Use Blender's native transform readout** in BBE's add-on preferences.
+- **Freighter building.** Updated snapping, proxy alignment and connected room previews. Catwalks adapt to straight runs, corners and junctions.
+- **Shape Studio.** Pasting a merged blank keeps its original shapes tucked away until you choose Restore inputs. Improved coverage on thin sculpted features. Depopulate a supported shell to return to its editable blank.
+- **Opacity.** Adjust individual parts, blanks and reference images from the top bar, review faded objects and restore their opacity.
+- **Walk.** Click a deck or the temporary ground grid to explore your build in Solid or Material Preview. Walk, sprint and jetpack in first or third person. All seven presets include movement animations.
+- **Equipment.** Ranked technology roll selection is available for exosuits and multi-tools as well as ships.
+
 # Base Builder Extended 18.3.8
 
 - **Surface Grid.** Reshape an existing build with draggable points or sculpt brushes. Work across the surface or paint a smaller area, pin borders and let Auto Refine add panels where a bend needs more detail. Switch to fixed count to stay within a part budget.

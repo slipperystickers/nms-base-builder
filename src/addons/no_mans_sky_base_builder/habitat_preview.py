@@ -8,7 +8,7 @@ import bmesh
 import bpy
 import numpy as np
 from bpy.app.handlers import persistent
-from . import builder_v2, corvette_snapping, hd_library, undo_guard
+from . import builder_v2, corvette_snapping, hd_library, undo_guard, preview_changes
 
 SIGNATURES = {}
 _pending = False
@@ -130,11 +130,14 @@ def display_mesh(cockpit, mask, root):
     return mesh
 
 
+def _affects_cockpit(pid):
+    return pid in {'B_COK_E', 'B_DOOR0', 'B_WALL_TOIL0'} or str(pid).startswith('B_HAB')
+
+
 def refresh(scene):
     if not undo_guard.history_ready():
         return 0
-    objects = [o for o in scene.objects if o.get('ObjectID') == 'B_COK_E'
-               or str(o.get('ObjectID','')).startswith('B_HAB') or o.get('ObjectID') in {'B_DOOR0', 'B_WALL_TOIL0'}]
+    objects = [o for o in scene.objects if _affects_cockpit(o.get('ObjectID'))]
     detailed = bool(getattr(scene, 'bbe_detailed_proxies', True))
     root = hd_library.additions_root() if detailed else None
     # A pack can finish installing without any object moving. Include its
@@ -168,9 +171,9 @@ def _timer():
 
 
 @persistent
-def _changed(scene, *args):
+def _changed(scene, graph=None):
     global _pending
-    if not _pending:
+    if not _pending and (graph is None or not preview_changes.placement_only(graph, _affects_cockpit)):
         _pending = True
         bpy.app.timers.register(_timer, first_interval=.2)
 

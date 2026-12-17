@@ -10,7 +10,7 @@ import bpy
 from mathutils import Matrix
 
 from . import curve_links, curve_assembly, curve_follow
-from .utils import collection_utils, curve
+from .utils import curve
 
 TOKEN = 'bbe_reconnect_row'
 DATA = 'bbe_reconnect_data'
@@ -53,6 +53,13 @@ def snapshot(guide):
                            settings=dict(getattr(guide,'bbe_curve',{}).items())),default=plain,separators=(',',':'))
 
 
+def path_changed(previous, current):
+    # Initialization of a UI setting such as density_step may coincide with
+    # hiding a collection. Only a geometric change should reopen its copies.
+    before, after = json.loads(previous), json.loads(current)
+    return any(before[key] != after[key] for key in ('world', 'data', 'splines'))
+
+
 def store(scene,record):
     token = 'bbe_row_'+uuid.uuid4().hex
     scene[token] = record
@@ -60,7 +67,7 @@ def store(scene,record):
 
 
 def mark(obj,path,token):
-    values = {k:obj[k] for k in ('curve_factor','base_scale','radius','curve_source_scale',
+    values = {k:obj[k] for k in (curve_links.SLOT,'curve_factor','base_scale','radius','curve_source_scale',
                                   'bbe_curve_roll','bbe_path_station') if k in obj}
     obj[DATA] = json.dumps((attrs(path,_PATH),values,obj.matrix_basis,obj.matrix_parent_inverse,
                             obj.delta_location),default=plain)
@@ -116,13 +123,12 @@ def reconnect(context,part):
     if not parts or any(o.parent or o.constraints or o.library or o.name not in context.view_layer.objects for o in parts):
         raise ValueError('These parts must still be loose and available in this view layer.')
     context.view_layer.update()
-    poses = [o.matrix_world.copy() for o in parts]
+    poses = curve_assembly.evaluated_poses(None, parts)
     settings = [json.loads(o[DATA]) for o in parts]
     guide = next((o for o in scene.objects if o.type=='CURVE' and o.get(TOKEN)==token
                   and not curve_links.has_followers(o)),None)
     made = guide is None
     if made:guide = make_guide(context,record)
-    dest = collection_utils.get_collection(collection_utils.LINKED_CURVE_OBJ_COL)
     try:
         for key,value in record['props'].items():
             guide[key] = value
@@ -146,19 +152,18 @@ def reconnect(context,part):
             if curve.Curve.PROP_SOURCE_TRANSFORM in guide:
                 curve.lock_source_transform(obj)
             curve_links.link_follower(obj,guide)
-            collection_utils.move_object_into_collection(dest,obj)
-        context.view_layer.update()
+        curve_assembly.route_followers(parts, linked=True)
+        evaluated = curve_assembly.evaluated_poses(guide, parts)
         # A loose part may have moved since deletion. Keep that change local.
-        for obj,pose in zip(parts,poses):
-            if any(abs(a-b)>1e-5 for r,s in zip(obj.matrix_world,pose) for a,b in zip(r,s)):
-                frame = obj.matrix_world @ obj.matrix_basis.inverted_safe()
+        for obj,pose,current in zip(parts,poses,evaluated):
+            if any(abs(a-b)>1e-5 for r,s in zip(current,pose) for a,b in zip(r,s)):
+                frame = current @ obj.matrix_basis.inverted_safe()
                 obj.matrix_basis = frame.inverted_safe() @ pose
         context.view_layer.update()
     except Exception:
         for obj,pose in zip(parts,poses):
             curve.detach_follower(obj,guide,pose)
-            collection_utils.move_object_into_collection(
-                collection_utils.get_collection(collection_utils.UNLINKED_CURVE_OBJ_COL),obj)
+        curve_assembly.route_followers(parts, linked=False)
         curve_assembly.remove_frame(guide)
         if made:bpy.data.objects.remove(guide,do_unlink=True)
         raise

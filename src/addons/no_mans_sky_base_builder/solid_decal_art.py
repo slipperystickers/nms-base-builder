@@ -71,6 +71,7 @@ def shader():
         info.typedef_source('struct DecalView { mat4 projection; vec4 planes[6]; };')
         info.uniform_buf(0, 'DecalView', 'view')
         info.push_constant('MAT4', 'model')
+        info.push_constant('FLOAT', 'opacity')
         info.sampler(0, 'FLOAT_2D', 'art')
         info.vertex_source("""
             void main() {
@@ -86,7 +87,7 @@ def shader():
                     if (dot(vec4(world, 1.0), view.planes[i]) < 0.0) discard;
                 vec4 texel = texture(art, uv);
                 if (texel.a < 0.1) discard;
-                pixel = texel;
+                pixel = vec4(texel.rgb, texel.a * opacity);
             }
         """)
         _shader = gpu.shader.create_from_info(info)
@@ -149,6 +150,7 @@ def draw():
             except ReferenceError:  # Deleted between reconciliation and this redraw.
                 continue
             program.uniform_float('model', obj.matrix_world)
+            program.uniform_float('opacity', 1.0 - obj.get('_bbe_viewport_fade', 0.0))
             for slot, batch in batches(mesh, program):
                 if slot < len(obj.material_slots):
                     image = artwork(obj.material_slots[slot].material)

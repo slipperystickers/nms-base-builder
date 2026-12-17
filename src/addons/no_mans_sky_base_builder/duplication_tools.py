@@ -377,7 +377,10 @@ def _bake(context, guides, targets, keep_targets):
     selected = list(context.selected_objects)
     active = context.view_layer.objects.active
     replacements = {}
-    rows = [(guide, [(obj, obj.matrix_world.copy()) for obj in _copies(guide)]) for guide in guides]
+    rows = []
+    for guide in guides:
+        copies = _copies(guide)
+        rows.append((guide, list(zip(copies, curve_assembly.evaluated_poses(guide, copies)))))
     retained = set(repeat_targets(targets)) if keep_targets else set()
     created = []
     try:
@@ -406,7 +409,7 @@ def _bake(context, guides, targets, keep_targets):
 
     deleted = []
     data = []
-    destination = collection_utils.get_collection(collection_utils.UNLINKED_CURVE_OBJ_COL)
+    destination = curve_assembly.destination(linked=False)
     for guide, poses in rows:
         repeat_removal.forget(guide)
         _pending_repeats.pop(guide.session_uid, None)
@@ -595,6 +598,7 @@ def register():
     from . import repeat_removal
     for cls in CLASSES:bpy.utils.register_class(cls)
     bpy.app.handlers.load_pre.append(_forget_repeats)
+    bpy.app.handlers.depsgraph_update_pre.append(repeat_removal.remember_relinked)
     bpy.app.handlers.undo_pre.append(repeat_removal.clear)
     bpy.app.handlers.redo_pre.append(repeat_removal.clear)
     bpy.app.handlers.undo_post.append(_history_changed)
@@ -603,6 +607,7 @@ def unregister():
     from . import repeat_removal
     _forget_repeats()
     bpy.app.handlers.load_pre.remove(_forget_repeats)
+    bpy.app.handlers.depsgraph_update_pre.remove(repeat_removal.remember_relinked)
     bpy.app.handlers.undo_pre.remove(repeat_removal.clear)
     bpy.app.handlers.redo_pre.remove(repeat_removal.clear)
     bpy.app.handlers.undo_post.remove(_history_changed)

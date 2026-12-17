@@ -10,7 +10,7 @@ from math import pi
 
 from mathutils import Matrix, Vector, kdtree
 
-from . import base_snapping, corvette_snapping
+from . import base_snapping, corvette_snapping, freighter_preview
 
 HABS = {key for key in corvette_snapping.DATA if key.startswith(("B_HAB_", "B_HAB1_"))}
 CORRIDORS = {}
@@ -45,12 +45,9 @@ def ports(pid, shape=""):
             for frame in corvette_snapping.room_points(pid).values()
         )
     if pid in CORRIDORS or pid == WALKWAY:
-        kind = "Ext" if pid == WALKWAY else "FaceCorridor"
-        return tuple(
-            (m.translation, m.translation.normalized())
-            for _, _, k, role, m in base_snapping._sockets(pid)
-            if k == kind and role == "In"
-        )
+        return tuple((Vector(face.position), Vector(face.normal))
+                     for face in base_snapping.freighter_faces(pid)
+                     if face.kind in {'Ext', 'FaceCorridor'})
     if pid == BUBBLE:
         from . import bubble_preview, bubble_export
 
@@ -162,7 +159,7 @@ def connections(objects, scene_objects):
     selected = set(objects)
 
     def family(pid):
-        if pid in CORRIDORS or pid == WALKWAY:
+        if freighter_preview.is_module(pid):
             return "freighter"
         if pid in HABS:
             return "corvette"
@@ -173,11 +170,16 @@ def connections(objects, scene_objects):
         return None
 
     families = {family(obj["ObjectID"]) for obj in selected}
-    entries = []
+    entries, modules = [], []
     for obj in scene_objects:
         pid = obj.get("ObjectID")
-        if family(pid) not in families:
+        kind = family(pid)
+        if kind not in families:
             continue
+        if kind == "freighter":
+            modules.append(obj)
+            if obj not in selected:
+                continue
         frame = base_snapping._native_target(obj)
         for point, axis in ports(pid, intent(obj)):
             entries.append((obj, point, axis, frame @ point, (frame.to_3x3() @ axis).normalized()))
@@ -186,9 +188,16 @@ def connections(objects, scene_objects):
         tree.insert(point, i)
     if entries:
         tree.balance()
-    occupied = set()
-    for i, (obj, _, _, point, axis) in enumerate(entries):
+    occupied, taken = set(), set()
+    if modules:
+        # Use the same rotated stair, scale and rounding rules as the live walls.
+        freighter_preview.connections(modules, occupied=taken)
+    for i, (obj, local, _, point, axis) in enumerate(entries):
         if obj not in selected:
+            continue
+        if family(obj.get("ObjectID")) == "freighter":
+            if (obj, tuple(local)) in taken:
+                occupied.add(i)
             continue
         if any(
             entries[j][0] != obj

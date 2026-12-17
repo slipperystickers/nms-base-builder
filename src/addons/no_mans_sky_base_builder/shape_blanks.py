@@ -292,6 +292,25 @@ def _archive(target, sources):
         raise
 
 
+def unlink_pasted_inputs(imported):
+    """Native paste links even the private objects kept for Unmerge."""
+    for obj in imported:
+        archive = obj.get(SOURCES)
+        if not hasattr(archive, 'values'):
+            continue
+        if obj.get(BLANK) != 'MERGED' and not obj.get(shapes.ROOT):
+            continue
+        for entry in archive.values():
+            source = entry.get('source') if hasattr(entry, 'get') else None
+            if (not isinstance(source, bpy.types.Object) or source == obj
+                    or source not in imported or not _blank(source)):
+                continue
+            # Keep the ID reference and mesh alive, just as _archive does.
+            for collection in tuple(source.users_collection):
+                if collection.library is None:
+                    collection.objects.unlink(source)
+
+
 def merge(context,*,all_visible=False):
     sources = _targets(context,all_visible=all_visible)
     if len(sources)<2:
@@ -372,6 +391,8 @@ def populate(context):
     control = bpy.data.objects.new('Sculpt surface',mesh)
     try:
         s = _inherit(obj,root)
+        s.offset, s.turn, s.size = obj.bbe_shape.offset, obj.bbe_shape.turn, obj.bbe_shape.size
+        s.tile_source = obj.bbe_shape.tile_source
         root.location = _center(mesh,origin,s)
         root[shapes.ROOT] = True
         root.empty_display_size = .3

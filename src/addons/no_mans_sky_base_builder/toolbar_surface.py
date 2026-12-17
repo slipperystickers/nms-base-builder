@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import bpy
 import blf
 import gpu
-from . import transform_readout
+from . import transform_readout, viewport_opacity
 
 _records={}
 # Blender skips its normal layout while the header shows transform text.
@@ -102,6 +102,40 @@ def header_fill(color):
     return tuple(12.92*v if v<=.0031308 else 1.055*(v**(1/2.4))-.055 for v in color[:3])+(color[3],)
 
 
+def opacity_track(rect, scale):
+    x, _, width, _ = rect
+    return x+66*scale, width-124*scale
+
+
+def draw_opacity(paint, shader, context, rect, s, ink, accent):
+    x, y, w, h = rect
+    mid = y + h/2
+    obj = viewport_opacity.active(context)
+    value = viewport_opacity.percent(obj) if obj else 100
+    tint = header_fill((*context.preferences.themes[0].user_interface.wcol_numslider.item[:3], 1))
+    # A circular opacity gauge also fits the icon-only header.
+    cx = x+11*s
+    paint.disc(shader,cx,mid,6*s,ink)
+    paint.disc(shader,cx,mid,4.5*s,header_fill(accent))
+    paint.disc(shader,cx,mid,4.5*s*value/100,tint)
+    if w <= 30*s:
+        return
+    if w >= 90*s:
+        paint.text('Opacity',x+21*s,mid-4*s,11*s,ink)
+    left, width = opacity_track(rect,s)
+    if width>0 and obj:
+        end = left + width*value/100
+        rail = tuple(.6*accent[i] + .4*ink[i] for i in range(3)) + (1.,)
+        paint.rounded(shader,left,mid-2*s,width,4*s,2*s,rail)
+        if end>left:
+            paint.rounded(shader,left,mid-2*s,end-left,4*s,2*s,tint)
+        paint.disc(shader,end,mid,4*s,ink)
+        paint.text(f'{value}%',left+width+8*s,mid-4*s,11*s,ink)
+    dx=x+w-10*s
+    paint.line(shader,(dx-3*s,mid+s),(dx,mid-2*s),1.3*s,ink)
+    paint.line(shader,(dx,mid-2*s),(dx+3*s,mid+s),1.3*s,ink)
+
+
 def draw(kind):
     global _bounds
     context=bpy.context
@@ -123,6 +157,20 @@ def draw(kind):
     if not controls:return
     blf.size(0,11*s)
     widths=[max(25*s,blf.dimensions(0,m.leaf_text(n))[0]+(26 if m.leaf_text(n) else 25)*s+(12*s if n.options.get('toolbar_arrow') else 0)+(19*s if n.options.get('eye') else 0)) for n in controls]
+    for i, node in enumerate(controls):
+        if node.options.get('identifier') == viewport_opacity.MENU:
+            widths[i] = (224 if viewport_opacity.active(context) else 94)*s
+    if kind == 'TOOL_HEADER' and region.width < 964*s and not m.PLUS:
+        # The compact controls don't fit between pivot and
+        # shading in split views. Keep them together on the scrollable row.
+        from .tools_menu.base_builder_menu import connector_header
+        strip = m.Layout()
+        connector_header(SimpleNamespace(layout=strip), context)
+        buttons = nodes(strip)
+        for button in buttons:
+            button.options['compact_header'] = True
+        controls = buttons + controls
+        widths = [23*s] * len(buttons) + widths
     total=sum(widths)
     right=region.width-(90*s if kind=='TOOL_HEADER' else 0)
     navigation=[];left_limit=0
@@ -143,15 +191,26 @@ def draw(kind):
     else:
         # This is an overlay: adding it cannot affect Blender's flex spacers.
         start=region.width/2+150*s
+        opacity = next((i for i,n in enumerate(controls)
+                        if n.options.get('identifier') == viewport_opacity.MENU), None)
+        if start+total>region.width-330*s and opacity is not None:
+            # Keep ample room for the native pivot controls and shading menu.
+            start = max(region.width/2 + 107*s, min(start, region.width-330*s-total))
+            if start+total>region.width-330*s:
+                widths[opacity] = 94*s
+                total = sum(widths)
         if start+total>region.width-330*s:
             # Compact widths retain the target and closed/open eye; no overlap
             # with the native orientation/pivot or viewport shading controls.
             start=region.width/2+120*s
-            for n in controls:n.options['compact_header']=True
-            widths=[46*s for n in controls];total=sum(widths)
+            for n in controls:
+                n.options['compact_header'] = n.options.get('identifier') != 'bbe.walk_around'
+            widths = [(46 if n.options['compact_header'] else 56)*s for n in controls]
+            total=sum(widths)
         if start+total>region.width-270*s:
             # In narrow split views keep both visibility buttons where the old
             # connector button fit. Slash a hidden icon instead of a second eye.
+            for n in controls:n.options['compact_header']=True
             widths=[23*s for n in controls];total=sum(widths)
             if start+total>region.width-270*s:return
     shader=gpu.shader.from_builtin('UNIFORM_COLOR');x=start
@@ -171,9 +230,21 @@ def draw(kind):
             _bounds[key].append((n,absolute))
             hot=_hover==(key,n.options.get('identifier'),x)
             m.paint.rounded(shader,x,y,w,h,3*s,header_fill(hover if hot else background))
+            if n.options.get('identifier') == viewport_opacity.MENU:
+                draw_opacity(m.paint,shader,context,rect,s,ink,hover)
+                x+=w
+                continue
             o=n.options;icon=o.get('icon_value',0)
             if o.get('icon')=='CURVE_BEZCURVE' or (n.kind=='operator' and getattr(o['props'],'menu','')=='CURVES'):icon=m.outline_icon('spline',tint=(.75,.65,1))
-            if icon:m.draw_image(icon,x+4*s,y+(h-16*s)/2,16*s,16*s)
+            if o.get('identifier') == 'bbe.walk_around':
+                # Articulated walker remains legible in the icon-only header.
+                cx, cy = x+11*s, y+h/2
+                tint = ink if hot else (.34, .93, .79, 1.)
+                m.paint.disc(shader, cx+1*s, cy+6*s, 1.65*s, tint)
+                for ax,ay,bx,by in ((1,3,-1,-1),(-1,-1,-5,-6),(-1,-1,3,-4),
+                                    (3,-4,3,-7),(-4,0,-2,3),(-2,3,1,3),(1,3,3,0),(3,0,6,0)):
+                    m.paint.line(shader,(cx+ax*s,cy+ay*s),(cx+bx*s,cy+by*s),1.7*s,tint)
+            elif icon:m.draw_image(icon,x+4*s,y+(h-16*s)/2,16*s,16*s)
             if not o.get('compact_header'):
                 m.paint.text(m.leaf_text(n),x+23*s,y+h/2-4*s,11*s,ink)
             if o.get('identifier','').endswith('.asset_strip_toggle'):
@@ -260,6 +331,13 @@ class HeaderEvents(bpy.types.Operator):
                     if area.type=='VIEW_3D':area.tag_redraw()
         if hit and event.type=='LEFTMOUSE' and event.value=='PRESS':
             area, key, node, rect = hit
+            if node.options.get('identifier') == viewport_opacity.MENU:
+                scale = context.preferences.system.ui_scale
+                left, width = opacity_track(rect,scale)
+                if width>0 and left-5*scale <= event.mouse_x <= left+width+5*scale and viewport_opacity.active(context):
+                    bpy.ops.bbe.opacity_drag('INVOKE_DEFAULT', left=round(left), width=round(width))
+                    return {'FINISHED'}
+                context.window_manager.bbe_opacity_offset = 0
             source = editable_menu(node)
             if source and key[2] == 'TOOL_HEADER':
                 self.source = source
@@ -337,6 +415,9 @@ def sculpt_menu(self,context):
         if shape_blanks.active(context):
             row=self.layout.row(align=True)
             row.operator_context='INVOKE_DEFAULT'
+            control = self.layout.row(align=True)
+            control.ui_units_x = 6
+            control.prop(context.active_object, 'bbe_view_opacity', text='Opacity', slider=True)
             row.operator('bbe.open_menu',text='Shapes',icon='MESH_CUBE',emboss=False).menu='SHAPES'
 
 

@@ -240,6 +240,8 @@ class BBE_OT_wasd_navigation(bpy.types.Operator):
 
 
 def register():
+    from . import walk_around
+    walk_around.register()
     bpy.utils.register_class(BBE_OT_wasd_navigation)
     config = bpy.context.window_manager.keyconfigs.addon
     if config:
@@ -253,6 +255,8 @@ def register():
 
 
 def unregister():
+    from . import walk_around
+    walk_around.unregister()
     stop()
     if before_load in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(before_load)

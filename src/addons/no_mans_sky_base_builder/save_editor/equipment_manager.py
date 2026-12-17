@@ -79,6 +79,8 @@ def switch_tab(kind, context):
     if kind == _active or ship.SESSION['busy'] or (equipment.SESSION and equipment.SESSION['busy']):
         return
     current = ship if _active == 'SHIPS' else equipment
+    if current.SESSION.get('roll_search') is not None:
+        return
     if current.SESSION.get('name_edit'):
         setter = ship.rename_ship if _active == 'SHIPS' else equipment.rename_tool
         if not manager_names.commit(current.SESSION,setter):

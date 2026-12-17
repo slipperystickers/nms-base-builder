@@ -333,28 +333,28 @@ class CurveBreakApart(bpy.types.Operator):
 
     bl_idname = "object.nms_curve_break_apart"
     bl_translation_context = "BBEExtendedInterface"
-    bl_label = "Break Curve"
+    bl_label = "Detach Curve Parts"
     bl_options = {"UNDO", "REGISTER"}
-    bl_description = "Break apart objects from curve and make them independent"
+    bl_description = "Detach all copies from a selected guide or one of its parts, preserving their positions"
 
     def execute(self, context):
-        selected_objects = bpy.context.selected_objects
+        from ..curve_tools import selected_guide
+        guides = dict.fromkeys(
+            guide for obj in context.selected_objects
+            if (guide := selected_guide(obj, context.scene, context.view_layer))
+            and curve_links.has_followers(guide) and curve.is_bezier_or_nurbs_path(guide))
+        if not guides:
+            self.report({'WARNING'}, "Select a curve or one of its linked parts.")
+            return {"CANCELLED"}
         unlinked_objects = []
-        detached_count = 0
-        for obj in selected_objects:
-            if curve_links.guide_id(obj):
-                try:
-                    curve_obj, duplicates = curve.apply_curve_transforms_and_detach(obj)
-                    if duplicates is not None:
-                        unlinked_objects += duplicates
-                        detached_count += len(duplicates)
-                except TypeError as error_message:
-                    print(error_message)
-                    
-        blend_utils.select(unlinked_objects)
+        for guide in guides:
+            _, duplicates = curve.apply_curve_transforms_and_detach(guide)
+            unlinked_objects.extend(duplicates)
+        context.view_layer.update()
+        blend_utils.select([obj for obj in unlinked_objects if obj.visible_get()])
         from ..curve_studio import restore_if_left
         restore_if_left(context.scene)
-        self.report({'INFO'}, f"Created {detached_count} objects")
+        self.report({'INFO'}, f"Detached {len(unlinked_objects)} parts")
         return {"FINISHED"}
     
 
@@ -383,7 +383,7 @@ class SelectObjectParentCurve(bpy.types.Operator):
 
     bl_idname = "object.nms_selecte_object_parent_curve"
     bl_translation_context = "BBEExtendedInterface"
-    bl_label = "Break Curve"
+    bl_label = "Select Parent Curve"
     bl_options = {"UNDO", "REGISTER"}
     bl_description = "Select parent curve of object selected"
 
@@ -398,7 +398,7 @@ class SelectChildrenOfCurve(bpy.types.Operator):
 
     bl_idname = "object.nms_select_children_of_curve"
     bl_translation_context = "BBEExtendedInterface"
-    bl_label = "Break Curve"
+    bl_label = "Select Curve Parts"
     bl_options = {"UNDO", "REGISTER"}
     bl_description = "Select duplicated objects linked to a curve"
 

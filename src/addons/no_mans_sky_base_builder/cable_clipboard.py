@@ -30,6 +30,8 @@ def after_paste(info):
         if Path(item.source_library.filepath) == buffer_path:
             imported[item.id] = item.name
     if imported:
+        from . import shape_blanks
+        shape_blanks.unlink_pasted_inputs(imported)
         unlink_preview_sources(imported)
         for obj, name in imported.items():
             source_id = obj.get('furby_supply_source_id')

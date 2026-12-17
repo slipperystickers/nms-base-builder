@@ -1,1 +1,2 @@
+blender --background --factory-startup --python-exit-code 1 --python tools\check_walk_bundle.py -- || exit /b 1
 blender --command extension build --source-dir .\src\addons\no_mans_sky_base_builder\ --output-dir .\dist

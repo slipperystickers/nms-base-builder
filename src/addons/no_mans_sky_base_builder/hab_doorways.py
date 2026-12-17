@@ -27,9 +27,9 @@ def column(collection, field, dtype, width=1):
     return data.reshape(-1, width) if width > 1 else data
 
 
-def build_preview(source, original, pid, keep, slots, detailed, name):
+def build_preview(source, original, pid, keep, slots, detailed, name, *, extras=(), compact=False):
     """Copy the kept polygons and native frames directly into one display mesh."""
-    pieces = [(source, None)]
+    pieces = [(source, None), *extras]
     locators = frames()['hab' if pid.startswith('B_HAB_') else 'walkway'] if slots else {}
     for slot in sorted(slots):
         axis = 'NS' if slot[4] in 'NS' else 'EW'
@@ -58,9 +58,15 @@ def build_preview(source, original, pid, keep, slots, detailed, name):
                 remap.append(materials.index(mat))
             if remap:
                 material = np.asarray(remap, dtype=np.int32)[material]
+        indices_kept = column(mesh.loops, 'vertex_index', np.int32)[loop_mask]
+        if compact and transform is None:
+            # Loose vertices of omitted panels would still affect bounds and pivots.
+            used, indices_kept = np.unique(indices_kept, return_inverse=True)
+            indices_kept = indices_kept.astype(np.int32)
+            positions = positions[used]
         coords.append(positions)
         sizes.append(counts[face_mask])
-        corners.append(column(mesh.loops, 'vertex_index', np.int32)[loop_mask] + offset)
+        corners.append(indices_kept + offset)
         indices.append(material)
         smooth.append(column(mesh.polygons, 'use_smooth', np.bool_)[face_mask])
         normals.append(vectors)

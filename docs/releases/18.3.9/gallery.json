@@ -1,0 +1,47 @@
+{
+  "version": "18.3.9",
+  "publishWebsite": true,
+  "slides": [
+    {
+      "file": "walk.png",
+      "title": "Walk around Vespera",
+      "alt": "An armoured pilot stands on the temporary grid beneath Vespera in Blender Material Preview."
+    },
+    {
+      "file": "catwalks.png",
+      "title": "Connected freighter catwalks",
+      "alt": "A freighter catwalk layout with two loops, corners, T-junctions and a four-way crossing."
+    },
+    {
+      "file": "opacity.png",
+      "title": "See inside your build",
+      "alt": "Two freighter rooms are partially transparent. The Opacity menu shows each percentage and the reset controls."
+    }
+  ],
+  "highlights": [
+    {
+      "title": "Walk around your build",
+      "text": "Click a deck or the ground grid to explore in first or third person. Keep Material Preview on, hold Space to use the jetpack and tune thrust and fuel use."
+    },
+    {
+      "title": "Freighter catwalks",
+      "text": "Place straight sections and watch them form corners, T-junctions and crossings as you connect them. Freighter rooms also preview connected openings."
+    },
+    {
+      "title": "Viewport opacity",
+      "text": "Fade a hull panel, blank or reference image to see what’s behind it. Review faded objects from the top bar and restore one or all at once."
+    },
+    {
+      "title": "Shape Studio",
+      "text": "Depopulate a supported shell to sculpt it again. Thin features get better coverage, and copied merged blanks keep their source shapes tucked away."
+    },
+    {
+      "title": "Equipment rolls",
+      "text": "Compare ranked technology rolls for your exosuit and multi-tools as well as your ships."
+    },
+    {
+      "title": "Curve fixes",
+      "text": "Reselect new guides in filtered viewports. Mirrored rows keep their links, and parts hold their positions when you detach and reconnect a curve."
+    }
+  ]
+}

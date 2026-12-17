@@ -101,23 +101,34 @@ def ensure_group_display_cache(curve):
 
 
 def get_follower_objects():
-    """Everything in the file that could be following a curve.
+    """Tagged candidates in this scene, including rows moved into custom collections.
 
-    add_objects_to_curve drops every follower it makes into one collection, and
-    move_object_into_collection unlinks them from everywhere else, so that
-    collection is the complete list. Looking there instead of at the whole scene
-    is the difference between walking 60 objects and walking 5000 - the scene
-    scan on its own was 2.4 ms, and dragging a slider pays it every frame.
-
-    The one-shot operations further down (locking, selecting, detaching) still
-    walk the scene. They run once on a click, so the wider net costs nothing and
-    catches anything that ended up outside the collection by hand.
+    Scene membership deduplicates multi-linked parts. Check key presence before
+    reading any values or constraints on the many unrelated objects in a base.
+    Shift-D adoption still needs candidates with the original guide's name.
     """
-    collection = bpy.data.collections.get(collection_utils.LINKED_CURVE_OBJ_COL)
-    if collection is None:
-        # nothing has ever been put on a curve in this file
-        return bpy.context.scene.objects
-    return collection.objects
+    return [obj for obj in bpy.context.scene.objects
+            if (curve_links.PARENT in obj or 'curve_parent' in obj) and obj.constraints]
+
+
+def _path_order(parts):
+    """Collection order can reverse on a mirror or change on a move to collection."""
+    if len(parts) < 2:
+        return parts
+    if all(curve_links.SLOT in obj for obj in parts):
+        parts.sort(key=lambda obj: obj[curve_links.SLOT])
+        return parts
+    # Older rows lack slot numbers. A manually moved copy can cross its
+    # neighbour, so infer direction from automatic stations only.
+    automatic = [obj for obj in parts if curve_follow.STATION not in obj]
+    factors = [obj.get('curve_factor', 0.) for obj in automatic]
+    if factors != sorted(factors):
+        if factors == sorted(factors, reverse=True):
+            parts.reverse()
+        else:
+            ordered = iter(sorted(automatic, key=lambda obj: obj.get('curve_factor', 0.)))
+            parts[:] = [obj if curve_follow.STATION in obj else next(ordered) for obj in parts]
+    return parts
 
 
 def get_curve_children_map(objects=None):
@@ -127,7 +138,7 @@ def get_curve_children_map(objects=None):
     a single pass no matter how many curves are being rebuilt.
 
     Args:
-        objects (iterable): Objects to scan. Defaults to the follower collection.
+        objects (iterable): Objects to scan. Defaults to tagged objects in the current scene.
 
     Returns:
         dict: {curve name: [child objects]}
@@ -137,8 +148,11 @@ def get_curve_children_map(objects=None):
     children_by_curve = {}
     for obj in objects:
         parent_name = curve_links.parent_name(obj)
-        if parent_name is not None:
+        if parent_name and any(c.type == 'FOLLOW_PATH' and c.target and c.target.name == parent_name
+                               for c in obj.constraints):
             children_by_curve.setdefault(parent_name, []).append(obj)
+    for row in children_by_curve.values():
+        _path_order(row)
     return children_by_curve
 
 
@@ -226,6 +240,8 @@ def update_curve_children(curve_obj, new_radius_multier = None, curve_children =
     """Refreshes transformations for all objects assigned to this curve."""
     if not curve_links.has_followers(curve_obj):
         return
+    if curve_links.GUIDE in curve_obj:
+        curve_assembly.ensure_path(curve_obj)
     
     val_data = curve_obj.get("val_data",None)
     total_length = curve_obj.get("total_length",None)
@@ -236,9 +252,7 @@ def update_curve_children(curve_obj, new_radius_multier = None, curve_children =
         curve_obj[Curve.PROP_RADIUS_MULTIPLIER] = new_radius_multier
     
     if curve_children is None:
-        # no prebuilt map handed in, so fall back to scanning for this one curve
-        children = [obj for obj in get_follower_objects()
-                    if curve_links.parent_name(obj) == curve_obj.name]
+        children = get_all_curve_children(curve_obj)
     else:
         children = curve_children
 
@@ -259,6 +273,8 @@ def update_curve_children(curve_obj, new_radius_multier = None, curve_children =
     anchor=Vector(curve_obj['bbe_edge_anchor']) if 'bbe_edge_anchor' in curve_obj else None
     for index, obj in enumerate(children):
         if curve_links.parent_name(obj) == curve_name:
+            if curve_links.GUIDE in curve_obj and obj.get(curve_links.SLOT) != index:
+                obj[curve_links.SLOT] = index
             taper = 1 - index * reduction
             if abs(obj.get("bbe_taper_factor", 1) - taper) > 1e-7:
                 obj["bbe_taper_factor"] = taper
@@ -287,6 +303,7 @@ def get_source_curve_alignment(curve_obj, source_obj):
     rotation with a local offset that makes the first copy face like the seed.
     Call before adding CurveID/partially initializing a new curve.
     """
+    curve_assembly.ensure_path(curve_obj)
     source_matrix = source_obj.matrix_world.copy()
     probe = bpy.data.objects.new("NMS Curve Alignment Probe", None)
     bpy.context.scene.collection.objects.link(probe)
@@ -376,6 +393,8 @@ def duplicate_along_curve( bpy_object, curve, number_of_duplicates=10, radius_mu
         existing_objs = get_all_curve_children(curve)
     if existing_objs is None:
         existing_objs = []
+    if existing_objs:
+        curve_assembly.prepare_edit(curve, existing_objs)
     current_count = len(existing_objs)
     
     # here we check if number of objects needed on curve are more or less than previously duplicated objects.
@@ -435,7 +454,7 @@ def lock_source_transform(obj):
 
 
 def add_objects_to_curve(number_to_add, curve, existing_objs, bpy_object = None):
-    linked_curve_obj_col = collection_utils.get_collection(collection_utils.LINKED_CURVE_OBJ_COL)
+    linked_curve_obj_col = curve_assembly.extension_collection(existing_objs)
     for _ in range(number_to_add):
         if len(existing_objs) == 0:
             if bpy_object is not None:
@@ -534,6 +553,7 @@ def add_objects_to_curve(number_to_add, curve, existing_objs, bpy_object = None)
             curve_links.link_follower(new_obj, curve)
             linked_curve_obj_col.objects.link(new_obj)
             
+        new_obj.hide_viewport = False
         existing_objs.append(new_obj)
 
 
@@ -548,7 +568,7 @@ def is_bezier_or_nurbs_path(curve):
 
         
 def clear_follower_properties(obj):
-    for key in (curve_follow.STATION, 'curve_parent', 'bbe_curve_parent', 'curve_factor', 'bbe_curve_roll',
+    for key in (curve_follow.STATION, curve_links.SLOT, 'curve_parent', 'bbe_curve_parent', 'curve_factor', 'bbe_curve_roll',
                 Curve.PROP_BASE_SCALE, Curve.PROP_RADIUS, Curve.PROP_SOURCE_SCALE):
         if key in obj:
             del obj[key]
@@ -582,15 +602,14 @@ def apply_curve_transforms_and_detach(curve, *, remember=True):
     
     bpy.context.view_layer.update()
     duplicates = [obj for obj in bpy.context.scene.objects
-                  if curve_links.parent_name(obj) == curve.name]
+                  if curve_links.parent_name(obj) and follows_guide(obj, curve)]
+    poses = curve_assembly.evaluated_poses(curve, duplicates)
     if remember:
         from .. import curve_reconnect
         curve_reconnect.remember_detach(curve,duplicates)
-    poses = [obj.matrix_world.copy() for obj in duplicates]
-    destination = collection_utils.get_collection(collection_utils.UNLINKED_CURVE_OBJ_COL)
     for obj, world in zip(duplicates, poses):
         detach_follower(obj, curve, world)
-        collection_utils.move_object_into_collection(destination, obj)
+    curve_assembly.route_followers(duplicates, linked=False)
 
     curve_assembly.remove_frame(curve)
     curve_props_to_delete = [
@@ -656,11 +675,14 @@ def select_children_of_curve(curve):
     
     children = []
     for obj in bpy.context.scene.objects:
-        if curve_links.parent_name(obj) == curve.name and follows_guide(obj, curve):
+        if curve_links.parent_name(obj) and follows_guide(obj, curve):
+            if curve_links.parent_name(obj) != curve.name:
+                curve_links.link_follower(obj, curve)
             obj.hide_select = False
             children.append(obj)
-            
+    curve_assembly.prepare_edit(curve, children)
     curve_utils.normalise_curve_scale(curve)
+    bpy.context.view_layer.update()
     #curve["initial_curve_scale"] = 1
     
     # Curve Studio guides must remain clickable while their objects are edited.
@@ -676,9 +698,9 @@ def get_all_curve_children(curve_obj):
     if not curve_links.guide_id(curve_obj):
         return None
     
-    children = [obj for obj in get_follower_objects()
-                if curve_links.parent_name(obj) == curve_obj.name]
-    return children
+    name = curve_obj.name
+    return _path_order([obj for obj in get_follower_objects()
+                        if curve_links.parent_name(obj) == name and follows_guide(obj, curve_obj)])
     
 # return objects if object is a curve and has lihked objects
 # or object is not curve, check if it is part of a curve, and returh curve linked to it
@@ -957,8 +979,7 @@ def sync_curves(target_curve, source_curve, do_mirror = False, axis = None, from
     target_is_group =  target_curve.get(Curve.PROP_DUP_IS_GROUP,False)
     
     # all child objects of source curve
-    source_dupe_objects = [obj for obj in get_follower_objects()
-                           if curve_links.parent_name(obj) == source_curve.name]
+    source_dupe_objects = get_all_curve_children(source_curve) or []
     
     radius_multiplier = target_curve[Curve.PROP_RADIUS_MULTIPLIER]
     number_of_objects = target_curve[Curve.PROP_OBJECTS_COUNT]
@@ -1039,7 +1060,7 @@ def sync_curves(target_curve, source_curve, do_mirror = False, axis = None, from
 def calculate_base_scale(curve, obj):
     taper = obj.get("bbe_taper_factor", 1)
     if Curve.PROP_START_ALIGNMENT in curve:
-        multiplier = (curve.scale.x / curve.get("initial_curve_scale", curve.scale.x)
+        multiplier = (curve_utils.scale_multiplier(curve)
                       * curve[Curve.PROP_RADIUS_MULTIPLIER] * obj.get("radius", 1.0))
         scale = tuple(v / max(.00001, multiplier * taper) for v in obj.scale)
         previous = obj.get(Curve.PROP_SOURCE_SCALE, ())
@@ -1054,10 +1075,10 @@ def calculate_base_scale(curve, obj):
             obj[Curve.PROP_SOURCE_SCALE] = scale
         curve_utils.update_source_transform_constraints(obj)
         return 1.0
-    curve_scale_multiplier = curve.scale.x/curve.get("initial_curve_scale", curve.scale.x)
+    curve_scale_multiplier = curve_utils.scale_multiplier(curve)
     radius_multiplier = curve[Curve.PROP_RADIUS_MULTIPLIER]
     point_radius = obj.get("radius",1.0)
-    return obj.scale.x/( point_radius* radius_multiplier * curve_scale_multiplier * taper )
+    return obj.scale.x / max(1e-5, point_radius * radius_multiplier * curve_scale_multiplier * taper)
 
 # change color of objects on curve
 def apply_color(curve_obj, user_data):

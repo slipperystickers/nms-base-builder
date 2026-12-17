@@ -26,6 +26,10 @@ def object_details(obj):
     if name:
         rows['Part Name'] = ''.join(s if s.startswith('(') else s.title()
                                     for s in re.split(r'(\([^)]*\))', name))
+    if part_id == 'FRE_EXT_WALKWAY' and obj.type == 'MESH':
+        ports = obj.data.get('bbe_freighter_mask', 12)
+        rows['Auto fit'] = ('Straight' if ports in (3, 12) else 'Four-way' if ports == 15
+                            else 'T-junction' if ports.bit_count() == 3 else 'Corner')
     for label in ('Colour', 'Material'):
         value = obj.get('readonly:' + label)
         if value:
@@ -80,7 +84,10 @@ def place_block(left, right, low, high, w, h, top, obstacles, pad):
 
 
 def draw_callback_px():
+    from . import walk_around
     ctx = bpy.context
+    if walk_around.active_in(ctx):
+        return
     addon = ctx.preferences.addons.get(__package__)
     if not addon or not undo_guard.history_ready():
         return

@@ -14,7 +14,7 @@ from mathutils import Vector, Matrix
 from mathutils.kdtree import KDTree
 from bpy.app.handlers import persistent
 from .utils import materials_v2
-from . import undo_guard, corvette_snapping
+from . import undo_guard, corvette_snapping, preview_changes
 
 SOURCE = 'bbe_hab_closed_mesh'
 OPEN = 'bbe_hab_open_slots'
@@ -517,9 +517,15 @@ def refresh(scene=None, force=False, *, interactive=False):
         _busy = False
 
 
+def _affects_openings(pid):
+    return pid in ATTACHMENTS or pid == STAIRS or str(pid).startswith('B_COK_') or pid in table()
+
+
 @persistent
 def mark_changed(_scene, graph):
-    if _checked_quality and any(graph.id_type_updated(kind) for kind in ('OBJECT', 'MESH', 'COLLECTION', 'SCENE')):
+    if (_checked_quality and any(graph.id_type_updated(kind) for kind in ('OBJECT', 'MESH', 'COLLECTION', 'SCENE'))
+            and not preview_changes.placement_only(graph, _affects_openings)):
+        # A relevant part can be shared by several scenes.
         _checked_quality.clear()
 
 

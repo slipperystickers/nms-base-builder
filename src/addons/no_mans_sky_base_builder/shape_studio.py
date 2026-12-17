@@ -9,7 +9,7 @@ from bpy_extras.view3d_utils import (location_3d_to_region_2d, region_2d_to_loca
 from mathutils.geometry import intersect_line_line
 from mathutils import Matrix, Vector
 
-from . import shape_blanks, shape_blank_edit, shape_blank_ui
+from . import shape_blanks, shape_blank_edit, shape_blank_ui, shape_depopulate
 from . import shape_repair_copies, shape_faces, shape_layers, shape_match, shape_pieces, shape_profile, shape_sculpt, shape_surface
 from . import i18n, curve_tools, curve_widgets as widgets, shape_deform, shape_layout, shapes
 
@@ -341,7 +341,7 @@ def rect(context,root):
     if tab=='DEFORM' and settings.dimension=='D3' and settings.plane_mode:rows+=2
     if tab=='SHAPE':rows+=len(dimension_options(settings))
     if tab=='HOME' and (settings.dimension=='D2' or settings.shell in shape_layout.FACETED):rows+=1
-    if tab=='HOME' and settings.dimension=='D3':rows+=1
+    if tab=='HOME' and settings.dimension=='D3':rows+=2
     if tab=='HOME' and shape_repair_copies.needs_repair(root):rows+=1
     if tab=='HOME' and (can_merge(root) or shape_profile.ellipse_layers(root) or clip_action(context,root)):rows+=1
     if tab=='PROFILE' and len(shape_profile.ellipse_layers(root))>1:rows+=1
@@ -1134,17 +1134,18 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
             switch.enabled=filled and not pending
             switch.value='Apply' if pending else 'On' if filled else 'Off'
         openings=bool(root.get(shape_pieces.KEY))
+        depopulate=('Depopulate…','bbe.depopulate_shape',{},'BUTTON')
         repopulate=('Repopulate shape','bbe.shape_action',{'action':'RESTORE_PIECES'},'PRIMARY' if openings else 'BUTTON')
         if tab=='HOME':
             selection=[action('Select whole shape','WHOLE')]
-            if s.dimension=='D3':selection.append(repopulate)
-            elif openings:selection.append(action('Restore pieces','RESTORE_PIECES'))
+            if s.dimension=='D2' and openings:selection.append(action('Restore pieces','RESTORE_PIECES'))
             if s.dimension=='D2' and shape_match.KEY in root:
                 selection.append(('Flatten','bbe.match_curve',{'flatten':True},'STUDIO_LINK'))
             if shape_repair_copies.needs_repair(root):
                 row([('Separate Copies','bbe.shape_action',{'action':'SEPARATE_COPIES'},'PRIMARY')])
             row(selection)
             if s.dimension=='D3':
+                row([depopulate,repopulate])
                 row([('Surface Grid','bbe.bend_existing_parts',{},'PRIMARY'),
                      ('Add blank…','bbe.blank_menu',{},'BUTTON')])
             if s.dimension=='D2':
@@ -1167,7 +1168,8 @@ class BBE_GGT_shape_studio(bpy.types.GizmoGroup):
                               if shape_match.KEY in root else action('Scale','SCALE'))
                 row([action('Move shape','MOVE'),action('Rotate','ROTATE'),scale_button],widths=(112,86,82))
             back=[action('‹  Home','HOME')]
-            if tab=='PARTS' and s.dimension=='D3':back.append(repopulate)
+            if tab=='PARTS' and s.dimension=='D3':
+                back.extend((depopulate,('Repopulate', *repopulate[1:])))
             if tab=='DEFORM' and cone_tip(root) and any(s.tip_offset):back.append(action('Reset tip','RESET_TIP'))
             if tab=='SCULPT' and root.get(shape_surface.DRAFT):
                 back=[('Cancel','bbe.sculpt_surface',{'action':'CANCEL'},'STUDIO_LINK'),
@@ -1283,7 +1285,7 @@ class BBE_OT_blank_menu(bpy.types.Operator):
         return bpy.ops.bbe.custom_menu('INVOKE_DEFAULT',menu='PANEL:VIEW3D_PT_bbe_blank_shapes')
 
 
-CLASSES=(*shape_blanks.CLASSES,VIEW3D_PT_bbe_blank_shapes,BBE_OT_blank_menu,*shape_blank_ui.CLASSES,BBE_OT_shape_depth_view,shape_layers.BBE_OT_merge_shapes,shape_match.BBE_OT_match_curve,*shape_sculpt.CLASSES,VIEW3D_PT_bbe_shape_part_picker,shape_faces.BBE_OT_shape_faces,BBE_OT_shape_card_move,BBE_OT_shape_exact,BBE_OT_shape_drag,BBE_OT_shape_action,
+CLASSES=(*shape_blanks.CLASSES,shape_depopulate.BBE_OT_depopulate_shape,VIEW3D_PT_bbe_blank_shapes,BBE_OT_blank_menu,*shape_blank_ui.CLASSES,BBE_OT_shape_depth_view,shape_layers.BBE_OT_merge_shapes,shape_match.BBE_OT_match_curve,*shape_sculpt.CLASSES,VIEW3D_PT_bbe_shape_part_picker,shape_faces.BBE_OT_shape_faces,BBE_OT_shape_card_move,BBE_OT_shape_exact,BBE_OT_shape_drag,BBE_OT_shape_action,
          BBE_OT_shape_part_id,BBE_OT_shape_layout,BBE_OT_shape_option,BBE_GT_shape_grip,*shape_profile.CLASSES,BBE_GGT_shape_studio)
 
 def apply_typed_part(wm,context):

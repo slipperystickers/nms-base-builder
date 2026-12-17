@@ -991,9 +991,7 @@ def draw_overlay(self):
         panel_background(PANEL_WIDTH, PANEL_HEIGHT)
         if s.get('roll_search') is not None:
             from . import ship_roll_finder
-            ship_roll_finder.draw(sys.modules[__name__], self, PANEL_WIDTH, PANEL_HEIGHT)
-            self._roll_buttons = panel_hitboxes(self._roll_buttons, origin, scale)
-            self._roll_bar = panel_hitboxes([(*self._roll_bar, None)], origin, scale)[0][:4]
+            ship_roll_finder.draw(sys.modules[__name__], self, PANEL_WIDTH, PANEL_HEIGHT, s['roll_search'])
             flush_frame()
             return
         draw_inventory_window(self, s, PANEL_WIDTH, PANEL_HEIGHT, scale)
@@ -1407,7 +1405,9 @@ class BBE_OT_ship_management_window(bpy.types.Operator):
                 return {'RUNNING_MODAL'}
         if search is not None:
             from . import ship_roll_finder
-            return ship_roll_finder.modal(sys.modules[__name__],self,event)
+            return ship_roll_finder.modal(
+                self, event, s, current_inventory, store_inventory,
+                lambda: bpy.ops.bbe.ship_item('INVOKE_DEFAULT', action='EDIT', manual=True))
         if self._drag and event.type in ('ESC','RIGHTMOUSE','WINDOW_DEACTIVATE') and (
                 event.value == 'PRESS' or event.type == 'WINDOW_DEACTIVATE'):
             self._drag = None

@@ -173,6 +173,13 @@ def get_exact_radius_tilt(eval_data, total_length, factor):
 WRITE_EPSILON = 1e-6
 
 
+def scale_multiplier(guide):
+    # The Follow Path frame already carries reflection. A signed ratio made
+    # every reflected follower hit the minimum-size clamp.
+    initial = abs(guide.get("initial_curve_scale", 1.0))
+    return abs(guide.scale.x) / initial if initial > 1e-8 else 1.
+
+
 def build_curve_context(curve_obj):
     """The curve's own values, read once instead of once per child.
 
@@ -184,7 +191,7 @@ def build_curve_context(curve_obj):
     """
     return (
         curve_obj.get("parent_selected", True),
-        curve_obj.scale.x / curve_obj.get("initial_curve_scale", 1.0),
+        scale_multiplier(curve_obj),
         curve_obj.get("radius_multiplier", 1.0),
     )
 

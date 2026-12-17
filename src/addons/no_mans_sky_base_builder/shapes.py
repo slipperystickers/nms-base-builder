@@ -969,6 +969,8 @@ def draw(layout,context,sidebar=False,*,guided=False):
         root=selected_root(context)
         if root and context.mode=='OBJECT' and root.bbe_shape.dimension=='D3':
             row=ui.row()
+            row.operator_context='INVOKE_DEFAULT'
+            row.operator('bbe.depopulate_shape',text='Depopulate…',icon='MESH_UVSPHERE')
             row.operator('bbe.shape_action',text='Repopulate shape',icon='FILE_REFRESH').action='RESTORE_PIECES'
 
 

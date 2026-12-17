@@ -5,7 +5,7 @@ import bpy
 from bpy.app.handlers import persistent
 
 from . import curve_assembly, curve_links, curve_reconnect
-from .utils import collection_utils, curve
+from .utils import curve
 
 
 @dataclass
@@ -18,6 +18,7 @@ class Snapshot:
 
 # Only evaluated repeat transforms, never Blender object references across Undo/load.
 _snapshots = {}
+_relinked = {}
 
 
 @persistent
@@ -25,6 +26,27 @@ def clear(*_):
     from . import curve_follow
     curve_follow.clear()
     _snapshots.clear()
+    _relinked.clear()
+
+
+@persistent
+def remember_relinked(scene, _depsgraph):
+    # Blender reevaluates objects linked in depsgraph_update_post silently.
+    # Read their new matrices before a subsequent native delete can remove
+    # the target and reset their Follow Path transforms to local coordinates.
+    if not _relinked:
+        return
+    for key in tuple(_relinked):
+        if key[0] != scene.session_uid:
+            continue
+        moved = _relinked.pop(key)
+        snap = _snapshots.get(key)
+        if snap:
+            for name, uid in moved.items():
+                obj = scene.objects.get(name)
+                if (obj and obj.session_uid == uid and curve_links.parent_name(obj) == key[1]
+                        and not obj.hide_viewport):
+                    snap.poses[uid] = obj.matrix_world.copy()
 
 
 def forget(guide):
@@ -52,7 +74,16 @@ def tracking(guide):
 def remember_guide(scene,guide):
     if not tracking(guide):return
     snap = _entry(scene,guide)
-    snap.record = curve_reconnect.snapshot(guide)
+    record = curve_reconnect.snapshot(guide)
+    # A disabled collection stops updating its constraints. Reopen the row
+    # when its guide is edited so native Delete also sees fresh world poses.
+    if (snap.record and record and snap.record != record and scene == bpy.context.scene and
+            getattr(bpy.context, 'active_object', None) == guide and guide.select_get() and
+            curve_assembly.blocked_sources() and curve_reconnect.path_changed(snap.record, record)):
+        moved = curve_assembly.prepare_edit(guide)
+        if moved:
+            _relinked[scene.session_uid, guide.name] = moved
+    snap.record = record
 
 
 def _entry(scene,guide):
@@ -100,7 +131,7 @@ def recover(scene, names):
         return set()
     tokens = {}
     frames = set()
-    destination = None
+    detached = []
     for obj in scene.objects[:]:
         name = obj.get('bbe_curve_parent') or obj.get('curve_parent')
         snap = found.get(name)
@@ -123,9 +154,8 @@ def recover(scene, names):
         if obj.parent and obj.parent.get(curve_assembly.FRAME):
             frames.add(obj.parent)
         curve.detach_follower(obj, guide, snap.poses[obj.session_uid], edge_anchor=snap.edge_anchor)
-        if destination is None:
-            destination = collection_utils.get_collection(collection_utils.UNLINKED_CURVE_OBJ_COL)
-        collection_utils.move_object_into_collection(destination, obj)
+        detached.append(obj)
+    curve_assembly.route_followers(detached, linked=False)
     for frame in frames:
         if not frame.children and (frame.parent is None or not frame.parent.users_scene):
             bpy.data.objects.remove(frame, do_unlink=True)

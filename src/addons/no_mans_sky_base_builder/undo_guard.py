@@ -81,6 +81,7 @@ def before_history(_):
     # Include unused meshes: undo can restore a decal that was just deleted.
     # This is one scan per undo/redo, with no additional idle polling.
     if not _generated_preview_history and not any(mesh.get('bbe_projected_decal') or mesh.get('bbe_hab_open_slots')
+               or 'bbe_freighter_source' in mesh
                for mesh in bpy.data.meshes):
         return
     prefs = bpy.context.preferences

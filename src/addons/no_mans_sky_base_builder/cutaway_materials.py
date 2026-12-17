@@ -1,5 +1,6 @@
 """Material Preview and Rendered cutaways. The scene supplies two shared shader uniforms."""
 import bpy
+from .viewport_opacity import FADE
 
 LOW = '_bbe_cutaway_shader_min'
 HIGH = '_bbe_cutaway_shader_max'
@@ -57,13 +58,22 @@ def mask_group():
     enabled.operation = 'MULTIPLY'
     link(test.outputs[0], enabled.inputs[0])
     link(attr.outputs['Alpha'], enabled.inputs[1])
+    # The same material can serve thousands of placements. Missing object
+    # attributes read as zero, so unaffected siblings keep the original shader.
+    fade = nodes.new('ShaderNodeAttribute')
+    fade.attribute_type = 'OBJECT'
+    fade.attribute_name = FADE
+    mask = nodes.new('ShaderNodeMath')
+    mask.operation = 'MAXIMUM'
+    link(enabled.outputs[0], mask.inputs[0])
+    link(fade.outputs['Fac'], mask.inputs[1])
     mix = nodes.new('ShaderNodeMixShader')
-    link(enabled.outputs[0], mix.inputs[0])
+    link(mask.outputs[0], mix.inputs[0])
     link(source.outputs['Original'], mix.inputs[1])
     link(nodes.new('ShaderNodeBsdfTransparent').outputs[0], mix.inputs[2])
     link(mix.outputs[0], dest.inputs[0])
     volume = nodes.new('ShaderNodeMixShader')
-    link(enabled.outputs[0], volume.inputs[0])
+    link(mask.outputs[0], volume.inputs[0])
     link(source.outputs['Original'], volume.inputs[1])
     link(volume.outputs[0], dest.inputs['Volume'])
     return group
@@ -109,7 +119,7 @@ def plain():
     return _plain
 
 
-def prepare(scenes):
+def prepare(scenes, objects=()):
     """Cover new parts and collection instances without walking geometry on slider moves."""
     global _dirty
     if not _dirty:
@@ -152,6 +162,8 @@ def prepare(scenes):
             obj[TAG + '_slots'][str(idx)] = slot.link
             slot.link = 'OBJECT'
             slot.material = display
+    for obj in objects:
+        visit(obj)
     for scene in scenes:
         for obj in scene.objects:
             visit(obj)

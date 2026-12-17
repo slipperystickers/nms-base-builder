@@ -33,6 +33,17 @@ class NMSAddonPreferences(bpy.types.AddonPreferences):
         description='View movement in Blender units per second; mouse wheel adjusts while navigating')
     bbe_wasd_sensitivity: FloatProperty(name='Look Sensitivity', default=1, min=.1, max=5)
 
+    bbe_native_transform_readout: BoolProperty(
+        name="Use Blender's native transform readout", default=False,
+        description="Leave measurements in Blender's header to avoid GPU readback while moving, rotating or scaling",
+    )
+
+    bbe_walk_lift: FloatProperty(name='Lift strength', default=1., min=.25, max=2.5)
+    bbe_walk_drive: FloatProperty(name='Forward thrust', default=1., min=.25, max=2.5)
+    bbe_walk_burn: FloatProperty(name='Fuel per second', default=10., min=0., max=40.)
+    bbe_walk_refill: FloatProperty(name='Full recharge', default=2., min=.5, max=10.)
+    bbe_walk_strafe: BoolProperty(name='Keep facing camera direction', default=False)
+
     bbe_recovery_mode: EnumProperty(translation_context="BBEExtendedInterface", 
         name='Project Recovery',
         description='When to make an independent recovery copy of the current Blender project',
@@ -228,6 +239,7 @@ class NMSAddonPreferences(bpy.types.AddonPreferences):
     def draw(self, context):
         layout = i18n.localized_layout(self.layout)
         layout.prop(self, "bbe_language")
+        layout.prop(self, "bbe_native_transform_readout")
         layout.label(text="No Man's Sky Base Builder")
         layout.label(text="Original creator: DjMonkey")
         layout.prop(self, 'nms_save_folder_path')

@@ -18,6 +18,17 @@ class VisibilityButton(bpy.types.Operator):
 
 VisibilityButton.__name__ = 'bbe_OT_connector_visibility'
 
+def curve_type_hidden(context):
+    # Blender saves this filter per viewport, independently of BBE's scene toggle.
+    return not getattr(context.space_data, 'show_object_viewport_curve', True)
+
+
+def reveal_curve_type(context):
+    """Restore picking in this view only. Keep independent selection locks intact."""
+    if curve_type_hidden(context):
+        context.space_data.show_object_viewport_curve = True
+
+
 class BBE_OT_curve_visibility(bpy.types.Operator):
     bl_idname = 'bbe.curve_visibility'
     bl_label = 'Curve Visibility'
@@ -27,7 +38,13 @@ class BBE_OT_curve_visibility(bpy.types.Operator):
     def execute(self,context):
         from . import curve_links
         scene = context.scene
-        hide = not scene.get('bbe_guides_hidden',False)
+        guides_hidden = scene.get('bbe_guides_hidden', False)
+        if curve_type_hidden(context):
+            reveal_curve_type(context)
+            if not guides_hidden:
+                # Only the native filter was blocking curves. Leave scene data alone.
+                return {'FINISHED'}
+        hide = not guides_hidden
         for obj in scene.objects:
             if obj.type!='CURVE' or obj.library:
                 continue
@@ -40,6 +57,8 @@ class BBE_OT_curve_visibility(bpy.types.Operator):
             elif obj.pop('bbe_hidden_guide',False):
                 obj.hide_viewport = False
         scene['bbe_guides_hidden'] = hide
+        from .tools_menu.base_builder_menu import _redraw
+        _redraw(context)
         return {'FINISHED'}
 
 
@@ -53,23 +72,28 @@ def draw_connectors(layout, scene, field, brand):
     row=layout.row(align=True)
     row.operator('bbe.connector_visibility',text='Hide connectors' if on else 'Show connectors',icon_value=_previews['on' if on else 'off'].icon_id)
     row.operator('bbe.connector_visibility',text='',icon='HIDE_OFF' if on else 'HIDE_ON')
-    hidden = scene.get('bbe_guides_hidden',False)
+    hidden = scene.get('bbe_guides_hidden',False) or curve_type_hidden(bpy.context)
     row.separator()
     row.operator('bbe.curve_visibility',text='Show curves' if hidden else 'Hide curves',icon='CURVE_BEZCURVE')
     row.operator('bbe.curve_visibility',text='',icon='HIDE_ON' if hidden else 'HIDE_OFF')
+    row.menu('BBE_MT_viewport_opacity', text='Opacity')
+    if bpy.context.mode == 'OBJECT':
+        row.operator('bbe.walk_around', text='Walk', icon='ARMATURE_DATA')
 
 
 def attach_header(callback):
     """Draw beside the native transform group without changing its layout."""
     bpy.utils.register_class(VisibilityButton)
     bpy.utils.register_class(BBE_OT_curve_visibility)
-    from . import toolbar_surface
+    from . import toolbar_surface, viewport_opacity
+    viewport_opacity.register()
     def record_header(owner, context):
         toolbar_surface.record(callback, owner, context)
     bpy.types.VIEW3D_HT_header.append(record_header)
     def detach():
         global _previews
         bpy.types.VIEW3D_HT_header.remove(record_header)
+        viewport_opacity.unregister()
         bpy.utils.unregister_class(BBE_OT_curve_visibility)
         if 'bl_rna' in VisibilityButton.__dict__:bpy.utils.unregister_class(VisibilityButton)
         if _previews is not None:

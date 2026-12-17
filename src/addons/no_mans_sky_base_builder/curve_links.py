@@ -9,6 +9,7 @@ from bpy.app.handlers import persistent
 GUIDE = "bbe_curve_id"
 LINKED = "bbe_has_linked_objects"
 PARENT = "bbe_curve_parent"
+SLOT = "bbe_curve_slot"
 
 
 def guide_id(obj):

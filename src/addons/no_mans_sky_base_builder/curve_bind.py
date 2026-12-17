@@ -124,9 +124,11 @@ def detach(context, guide):
         raise ValueError('Select a bend guide first.')
     context.view_layer.update()
     frame = curve_assembly.frame_for(guide)
-    followers = [(obj, c, obj.matrix_world.copy()) for obj in bpy.data.objects
+    followers = [(obj, c) for obj in bpy.data.objects
                  for c in obj.constraints if c.type == 'FOLLOW_PATH' and c.target == guide]
-    for obj, path, pose in followers:
+    parts = [obj for obj, _ in followers]
+    poses = curve_assembly.evaluated_poses(guide, parts)
+    for (obj, path), pose in zip(followers, poses):
         obj.constraints.remove(path)
         if frame and obj.parent == frame:
             obj.parent = None
@@ -134,5 +136,5 @@ def detach(context, guide):
         obj.matrix_world = pose
     _remove_guide(guide)
     context.view_layer.update()
-    return [obj for obj, _, _ in followers]
+    return parts
 
